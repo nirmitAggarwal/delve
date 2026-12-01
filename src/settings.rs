@@ -7,6 +7,14 @@ use std::path::{Path, PathBuf};
 
 pub const SETTINGS_VERSION: u32 = 2;
 
+/// Icon view artwork bounds. The zoom shortcuts and the settings slider clamp
+/// to these so a stray key press can never make the grid unusable.
+pub const ICON_SIZE_MIN: i32 = 32;
+pub const ICON_SIZE_MAX: i32 = 160;
+/// One Ctrl+Shift+Plus / Minus press changes the icon size by this much.
+pub const ICON_SIZE_STEP: i32 = 8;
+pub const ICON_SIZE_DEFAULT: i32 = 56;
+
 fn default_window_opacity() -> f64 {
     1.0
 }
@@ -371,6 +379,9 @@ pub struct Settings {
     pub theme_live_reload: bool,
     pub density: Density,
     pub ui_font: String,
+    /// Point size for the UI font. 0 keeps the theme's base size.
+    #[serde(default)]
+    pub ui_font_size: f64,
     pub mono_font: String,
     pub transparency: bool,
     /// Background-only opacity, 0.35–1.0. Text and interactive states keep
@@ -395,6 +406,10 @@ pub struct Settings {
     pub inspector_width: i32,
     pub default_view: ViewKind,
     pub icon_size: i32,
+    /// Scale the icon grid with the available width instead of using the fixed
+    /// `icon_size`. The zoom shortcuts turn this off when used.
+    #[serde(default)]
+    pub icon_size_auto: bool,
     pub show_tag_dots: bool,
     pub detail_columns: Vec<String>,
     pub show_hidden: bool,
@@ -441,6 +456,7 @@ impl Default for Settings {
             theme_live_reload: true,
             density: Density::Comfortable,
             ui_font: String::new(),
+            ui_font_size: 0.0,
             mono_font: String::new(),
             transparency: false,
             window_opacity: 1.0,
@@ -455,7 +471,8 @@ impl Default for Settings {
             sidebar_mini: false,
             inspector_width: 280,
             default_view: ViewKind::Icon,
-            icon_size: 56,
+            icon_size: ICON_SIZE_DEFAULT,
+            icon_size_auto: false,
             show_tag_dots: true,
             detail_columns: vec![
                 "name".into(),
@@ -541,7 +558,12 @@ impl Settings {
         if self.thumbnail_size > 512 {
             self.thumbnail_size = 512;
         }
-        self.icon_size = self.icon_size.clamp(32, 160);
+        self.icon_size = self.icon_size.clamp(ICON_SIZE_MIN, ICON_SIZE_MAX);
+        if self.ui_font_size > 0.0 {
+            self.ui_font_size = self.ui_font_size.clamp(7.0, 24.0);
+        } else {
+            self.ui_font_size = 0.0;
+        }
         self.window_opacity = self.window_opacity.clamp(0.35, 1.0);
         // Keep icon-rule keys canonical so lookups do not depend on how the
         // user capitalised an extension or HEX colour.

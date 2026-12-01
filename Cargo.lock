@@ -128,6 +128,7 @@ name = "delve"
 version = "1.0.1"
 dependencies = [
  "flate2",
+ "gdk-pixbuf",
  "gtk4",
  "image",
  "libc",

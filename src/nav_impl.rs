@@ -14,6 +14,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// Levels read up front by the recursive view. Everything below is loaded when
+/// the user expands a folder, so opening a huge tree stays fast.
+pub(crate) const RECURSIVE_INITIAL_DEPTH: u32 = 2;
+
 impl App {
     pub fn new_tab(self: &Rc<Self>, location: Location) -> Option<Rc<Tab>> {
         let id = self.next_tab_id.get();
@@ -221,12 +225,18 @@ impl App {
                 cancel.store(true, Ordering::Relaxed);
             }
             state.collapsed.clear();
+            state.expanding.clear();
             state.recursive_seeded = false;
             state.treemap_root = None;
             state.graph_expanded.clear();
             state.banner = None;
             state.generation += 1;
             state.loading = true;
+            // Drop previews still queued for the folder that was open before
+            // this one; decoding them would only burn CPU for a view nobody
+            // is looking at.
+            self.thumb_queue.bump_generation();
+            self.thumb_pending.borrow_mut().clear();
             if let Location::Tag { ids, match_all } = &location {
                 state.tag_filter = ids.clone();
                 state.tag_match_all = *match_all;
@@ -276,7 +286,13 @@ impl App {
         {
             if let Some(path) = location.path() {
                 if path.is_dir() {
-                    let depth = self.recursive_depth(tab_id).max(6);
+                    // The recursive tree starts shallow and grows on demand;
+                    // treemap/graph still need the whole tree up front.
+                    let depth = if view == ViewKind::Recursive {
+                        RECURSIVE_INITIAL_DEPTH
+                    } else {
+                        self.recursive_depth(tab_id).max(6)
+                    };
                     self.start_scan(tab_id, depth, true);
                 }
             }
@@ -340,6 +356,7 @@ impl App {
         if tab.state.borrow().generation != generation {
             return;
         }
+
         let entries = listing.entries;
         let error = listing.error.clone();
         // Live refreshes keep the selection on paths that still exist.
@@ -738,7 +755,11 @@ impl App {
             };
             if let Some(root) = scan_root {
                 if !running && has_scan.as_ref() != Some(&root) {
-                    let depth = tab.state.borrow().recursive_depth.max(6);
+                    let depth = if kind == ViewKind::Recursive {
+                        RECURSIVE_INITIAL_DEPTH
+                    } else {
+                        tab.state.borrow().recursive_depth.max(6)
+                    };
                     self.start_scan(tab_id, depth, true);
                 }
             }
@@ -950,6 +971,7 @@ impl App {
             let mut state = tab.state.borrow_mut();
             state.scan_cancel = Some(cancel.clone());
             state.scan_running = true;
+            state.expanding.clear();
             state.scan_progress = format!("Scanning {}", crate::paths::display_path(&root));
             if force {
                 state.scan = None;
@@ -1077,13 +1099,165 @@ impl App {
 
     pub fn toggle_collapsed(self: &Rc<Self>, tab_id: u64, path: &std::path::Path) {
         let Some(tab) = self.tab_by_id(tab_id) else { return };
+        let scanned = tab
+            .state
+            .borrow()
+            .scan
+            .as_ref()
+            .and_then(|scan| scan.nodes.iter().find(|n| n.entry.path == path))
+            .map(|n| n.scanned)
+            .unwrap_or(true);
+        let expanded = {
+            let mut state = tab.state.borrow_mut();
+            if state.collapsed.remove(path) {
+                true
+            } else if !scanned {
+                // First click on a not-yet-read folder expands it.
+                true
+            } else {
+                state.collapsed.insert(path.to_path_buf());
+                false
+            }
+        };
+        self.sync_views(tab_id);
+        // Contents below the initial two levels are only read when the user
+        // asks for them, so a huge tree never blocks the first paint.
+        if expanded {
+            self.load_recursive_children(tab_id, path.to_path_buf());
+        }
+    }
+
+    /// Make a folder visible in the recursive tree, reading its children on
+    /// demand the first time it is opened from a row click.
+    pub fn expand_recursive_folder(self: &Rc<Self>, tab_id: u64, path: &std::path::Path) {
+        let Some(tab) = self.tab_by_id(tab_id) else { return };
+        tab.state.borrow_mut().collapsed.remove(path);
+        self.sync_views(tab_id);
+        self.load_recursive_children(tab_id, path.to_path_buf());
+    }
+
+    /// Read one folder's children on demand and graft them onto the current
+    /// recursive scan. Known (already listed) folders are skipped, and the
+    /// per-tab `expanding` set keeps a click-happy user from queuing the same
+    /// folder twice.
+    pub fn load_recursive_children(self: &Rc<Self>, tab_id: u64, path: std::path::PathBuf) {
+        let Some(tab) = self.tab_by_id(tab_id) else { return };
+        let generation = {
+            let state = tab.state.borrow();
+            let known = state
+                .scan
+                .as_ref()
+                .and_then(|scan| scan.nodes.iter().find(|n| n.entry.path == path))
+                .map(|n| n.scanned)
+                .unwrap_or(false);
+            if known || !path.is_dir() {
+                return;
+            }
+            state.generation
+        };
         {
             let mut state = tab.state.borrow_mut();
-            if !state.collapsed.remove(path) {
-                state.collapsed.insert(path.to_path_buf());
+            if state.generation != generation || !state.expanding.insert(path.clone()) {
+                return;
             }
         }
         self.sync_views(tab_id);
+        std::thread::spawn(move || {
+            let cfg = ScanConfig {
+                max_depth: 2,
+                max_entries: 30_000,
+                follow_symlinks: false,
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let result = fs::scan_tree(&path, cfg, cancel, None);
+            crate::dispatch::post_simple(move |app| {
+                app.apply_recursive_expansion(tab_id, generation, path, result);
+            });
+        });
+    }
+
+    fn apply_recursive_expansion(
+        self: &Rc<Self>,
+        tab_id: u64,
+        generation: u64,
+        parent_path: std::path::PathBuf,
+        result: fs::ScanResult,
+    ) {
+        let Some(tab) = self.tab_by_id(tab_id) else { return };
+        let mut changed = false;
+        {
+            let mut state = tab.state.borrow_mut();
+            state.expanding.remove(&parent_path);
+            if state.generation != generation || result.cancelled {
+                return;
+            }
+            let Some(scan) = state.scan.clone() else { return };
+            let Some(parent_idx) = scan
+                .nodes
+                .iter()
+                .position(|n| n.entry.path == parent_path)
+            else {
+                return;
+            };
+            if scan.nodes[parent_idx].scanned {
+                return;
+            }
+            let mut nodes = scan.nodes.clone();
+            let base_depth = nodes[parent_idx].depth;
+            let offset = nodes.len();
+            for node in result.nodes.iter().skip(1) {
+                let mut merged = node.clone();
+                merged.depth = base_depth + node.depth;
+                merged.parent = node.parent.map(|p| {
+                    if p == 0 {
+                        parent_idx
+                    } else {
+                        offset + p - 1
+                    }
+                });
+                nodes.push(merged);
+            }
+            let head = &result.nodes[0];
+            nodes[parent_idx].child_count = head.child_count;
+            nodes[parent_idx].direct_files = head.direct_files;
+            nodes[parent_idx].direct_folders = head.direct_folders;
+            nodes[parent_idx].denied = head.denied;
+            nodes[parent_idx].truncated = head.truncated;
+            nodes[parent_idx].scanned = true;
+            // The folder already contributed its direct files to the tree, so
+            // only the newly discovered bytes are added to its ancestors.
+            let previous = nodes[parent_idx].total;
+            let added = head.total.saturating_sub(previous);
+            let mut cursor = Some(parent_idx);
+            while let Some(index) = cursor {
+                nodes[index].total = nodes[index].total.saturating_add(added);
+                cursor = nodes[index].parent;
+            }
+            // Recount instead of accumulating, so expanding a folder that was
+            // already partially counted cannot inflate the totals.
+            let total_files = nodes.iter().skip(1).filter(|n| !n.entry.is_dir).count() as u64;
+            let total_folders = nodes.iter().skip(1).filter(|n| n.entry.is_dir).count() as u64;
+            let total_bytes = nodes.first().map(|n| n.total).unwrap_or(0);
+            let merged = fs::ScanResult {
+                root: scan.root.clone(),
+                nodes,
+                truncated: scan.truncated || result.truncated,
+                cancelled: false,
+                errors: scan.errors + result.errors,
+                total_bytes,
+                total_files,
+                total_folders,
+                elapsed_ms: scan.elapsed_ms + result.elapsed_ms,
+            };
+            state.scan = Some(Rc::new(merged));
+            changed = true;
+        }
+        if changed {
+            self.sync_views(tab_id);
+            if self.active_tab().map(|t| t.id == tab_id).unwrap_or(false) {
+                self.refresh_ui();
+            }
+        }
     }
 
     pub fn set_treemap_zoom(self: &Rc<Self>, tab_id: u64, path: Option<PathBuf>) {
@@ -1313,7 +1487,11 @@ impl App {
         let needs_scan = matches!(view, ViewKind::Recursive | ViewKind::Treemap | ViewKind::Graph);
         if needs_scan {
             if !running {
-                let depth = self.recursive_depth(tab_id).max(8);
+                let depth = if view == ViewKind::Recursive {
+                    RECURSIVE_INITIAL_DEPTH
+                } else {
+                    self.recursive_depth(tab_id).max(8)
+                };
                 self.start_scan(tab_id, depth, true);
             }
             return;
@@ -1325,6 +1503,7 @@ impl App {
                 self.thumbs
                     .borrow_mut()
                     .retain(|p, _| p.parent() != Some(path.as_path()));
+                self.thumb_textures.borrow_mut().retain_outside(&path);
                 std::thread::spawn(move || {
                     let listing = fs::read_dir(&path);
                     crate::dispatch::post_simple(move |app| {

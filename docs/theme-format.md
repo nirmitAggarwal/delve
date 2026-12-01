@@ -10,7 +10,10 @@ A theme is a directory under:
 ```
 
 It is referenced in settings as `"theme": "custom:<name>"`. Built-in themes are
-`builtin:dark`, `builtin:light`, and `builtin:ember`.
+`builtin:dark`, `builtin:light`, and `builtin:ember`. The special value
+`"theme": "system"` resolves to `builtin:dark` or `builtin:light` from the
+desktop's colour-scheme preference and switches live when that preference
+changes.
 
 ## theme.json
 

@@ -68,6 +68,13 @@ pub fn thumbnails_dir() -> PathBuf {
     cache_dir().join("thumbnails")
 }
 
+/// Generated preview assets (video clips, audio waveforms). Kept apart from
+/// thumbnails so clearing the thumbnail cache does not throw away the more
+/// expensive media extracts.
+pub fn previews_dir() -> PathBuf {
+    cache_dir().join("previews")
+}
+
 pub fn log_file() -> PathBuf {
     data_dir().join("delve.log")
 }
@@ -82,6 +89,7 @@ pub fn ensure_dirs() {
         themes_dir(),
         icons_dir(),
         thumbnails_dir(),
+        previews_dir(),
     ] {
         let _ = std::fs::create_dir_all(&dir);
     }
@@ -204,12 +212,24 @@ pub fn mounts() -> Vec<(String, PathBuf)> {
 
 /// Space usage for the filesystem holding `path`, in bytes.
 ///
-/// `statvfs` reports block counts, which is what the kernel and `df` use, so
-/// the dashboard agrees with the rest of the system.
+/// `statvfs` reports two different "free" numbers:
+///
+/// * `f_bfree` — all free blocks, which is what `df`'s Used/Avail columns and
+///   desktop disks applets report.
+/// * `f_bavail` — blocks an unprivileged user may write, i.e. `f_bfree` minus
+///   the root-reserved blocks (usually 5% of the filesystem on ext4).
+///
+/// Used space must be `total - f_bfree`. Using `f_bavail` there silently adds
+/// the root reserve to "used", which on a multi-terabyte disk is tens of
+/// gigabytes of space that is actually empty — exactly the kind of inflated
+/// number that made the dashboard disagree with the desktop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DiskSpace {
     pub total: u64,
+    /// Free blocks, including the root reserve (`f_bfree`). `used()` uses this.
     pub free: u64,
+    /// Space the current user can actually write (`f_bavail`).
+    pub available: u64,
 }
 
 impl DiskSpace {
@@ -238,10 +258,11 @@ pub fn disk_space(path: &Path) -> Option<DiskSpace> {
         }
         let block = stat.f_frsize.max(1) as u64;
         let total = (stat.f_blocks as u64).saturating_mul(block);
-        // `f_bavail` is what unprivileged users can actually write, so it is
-        // the number that matches the user's expectations of free space.
-        let free = (stat.f_bavail as u64).saturating_mul(block);
-        Some(DiskSpace { total, free })
+        // Used must subtract every free block; `f_bavail` would report the
+        // root-reserved blocks as used and overstate usage by up to 5%.
+        let free = (stat.f_bfree as u64).saturating_mul(block);
+        let available = (stat.f_bavail as u64).saturating_mul(block);
+        Some(DiskSpace { total, free, available })
     }
 }
 

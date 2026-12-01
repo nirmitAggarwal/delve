@@ -3,22 +3,27 @@
 use crate::app::App;
 use crate::fs::Entry;
 use crate::model::Location;
+use gdk_pixbuf::prelude::PixbufAnimationExt;
 use gtk4 as gtk;
+use gtk4::gdk;
+use gtk4::glib;
 use gtk4::prelude::*;
-use std::cell::RefCell;
-use std::path::PathBuf;
-use std::rc::{Rc, Weak};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct Inspector {
     pub root: gtk::Widget,
     body: gtk::Box,
-    frame: RefCell<Option<gtk::Box>>,
-    current: RefCell<Option<PathBuf>>,
-    app: Weak<App>,
+    frame: RefCell<Option<Rc<PreviewStage>>>,
+    /// Bumped for every selection change so a slow preview worker cannot paint
+    /// over a newer selection.
+    generation: Rc<Cell<u64>>,
 }
 
 impl Inspector {
-    pub fn new(app: &Rc<App>) -> Inspector {
+    pub fn new(_app: &Rc<App>) -> Inspector {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
         body.set_margin_top(12);
         body.set_margin_bottom(12);
@@ -38,8 +43,7 @@ impl Inspector {
             root: scroller.clone().upcast(),
             body,
             frame: RefCell::new(None),
-            current: RefCell::new(None),
-            app: Rc::downgrade(app),
+            generation: Rc::new(Cell::new(0)),
         }
     }
 
@@ -51,7 +55,7 @@ impl Inspector {
             let selected = state.selected_entries();
             (selected, state.location.clone(), state.view)
         };
-        self.current.replace(selection.first().map(|e| e.path.clone()));
+        self.generation.set(self.generation.get() + 1);
         self.frame.replace(None);
         let mut child = self.body.first_child();
         while let Some(c) = child {
@@ -224,21 +228,28 @@ impl Inspector {
         self.body.append(&subtitle);
 
         // Preview
-        let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        frame.add_css_class("preview-frame");
-        // Fixed height and a one-pixel minimum width: images shrink to fit the
-        // pane instead of forcing it wider.
-        frame.set_size_request(1, 224);
-        frame.set_hexpand(true);
-        frame.set_overflow(gtk::Overflow::Hidden);
-        let icon = crate::views::entry_icon(app, entry, 80);
-        icon.set_vexpand(true);
-        icon.set_valign(gtk::Align::Center);
-        icon.set_halign(gtk::Align::Center);
-        frame.append(&icon);
-        self.body.append(&frame);
-        self.frame.replace(Some(frame.clone()));
-        self.load_preview(app, entry, &frame);
+        let previewable = crate::preview::is_previewable(entry, app.settings.borrow().text_preview);
+        if previewable {
+            let stage = PreviewStage::new();
+            self.body.append(&stage.frame);
+            self.body.append(&stage.caption);
+            self.frame.replace(Some(stage.clone()));
+            self.load_preview(app, entry);
+        } else {
+            let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            frame.add_css_class("preview-frame");
+            // Fixed height and a one-pixel minimum width: images shrink to fit
+            // the pane instead of forcing it wider.
+            frame.set_size_request(1, 224);
+            frame.set_hexpand(true);
+            frame.set_overflow(gtk::Overflow::Hidden);
+            let icon = crate::views::entry_icon(app, entry, 80);
+            icon.set_vexpand(true);
+            icon.set_valign(gtk::Align::Center);
+            icon.set_halign(gtk::Align::Center);
+            frame.append(&icon);
+            self.body.append(&frame);
+        }
 
         if matches!(location, Location::Trash) {
             let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -502,71 +513,216 @@ impl Inspector {
         system.set_xalign(0.0);
         system.set_selectable(true);
         self.body.append(&system);
-
-        let strong = self.app.clone();
-        let _ = strong;
     }
 
-    fn load_preview(&self, app: &Rc<App>, entry: &Entry, _frame: &gtk::Box) {
+    fn load_preview(&self, app: &Rc<App>, entry: &Entry) {
         let settings = app.settings.borrow().clone();
+        let generation = self.generation.get();
         let entry = entry.clone();
-        if entry.is_dir || entry.broken_link {
-            return;
-        }
-        if entry.is_image() || entry.is_pdf() || entry.is_video() {
-            let path = entry.path.clone();
-            let name = entry.name.clone();
-            let size = if entry.is_pdf() { 1100 } else { 900 };
-            std::thread::spawn(move || {
-                let thumb = crate::thumbnails::thumbnail_for(&entry, size);
-                crate::dispatch::post_simple(move |app| {
-                    if let Some(thumb) = thumb {
-                        app.ui().inspector_widget.apply_image(&path, &name, &thumb);
-                    }
-                });
+        std::thread::spawn(move || {
+            let prepared = crate::preview::prepare(&entry, &settings.accent, settings.text_preview);
+            crate::dispatch::post_simple(move |app| {
+                let inspector = &app.ui().inspector_widget;
+                if inspector.generation.get() != generation {
+                    return;
+                }
+                inspector.apply_prepared(prepared);
             });
-            return;
-        }
-        if settings.text_preview && entry.is_text() {
-            let path = entry.path.clone();
-            std::thread::spawn(move || {
-                let text = read_text(&entry.path, 48 * 1024);
-                crate::dispatch::post_simple(move |app| {
-                    if let Some(text) = text {
-                        app.ui().inspector_widget.apply_text(&path, &text);
-                    }
-                });
-            });
-        }
+        });
     }
 
-    pub fn apply_image(&self, path: &std::path::Path, name: &str, thumb: &std::path::Path) {
-        if self.current.borrow().as_deref() != Some(path) {
-            return;
-        }
-        let Some(frame) = self.frame.borrow().clone() else { return };
-        if let Ok(texture) = gtk::gdk::Texture::from_filename(thumb) {
-            let pic = gtk::Picture::for_paintable(&texture);
-            pic.set_content_fit(gtk::ContentFit::Contain);
-            pic.set_can_shrink(true);
-            pic.set_hexpand(true);
-            pic.set_vexpand(true);
-            pic.set_size_request(1, 1);
-            pic.set_valign(gtk::Align::Fill);
-            pic.set_halign(gtk::Align::Fill);
-            while let Some(child) = frame.first_child() {
-                frame.remove(&child);
+    fn apply_prepared(&self, prepared: crate::preview::Prepared) {
+        let Some(stage) = self.frame.borrow().clone() else { return };
+        use crate::preview::Prepared;
+        match prepared {
+            Prepared::Still(path, detail, badge) => {
+                match path.and_then(|path| gdk::Texture::from_filename(path).ok()) {
+                    Some(texture) => {
+                        stage.show_texture(&texture);
+                        stage.set_badge(badge);
+                    }
+                    None => stage.show_message("This preview could not be decoded"),
+                }
+                stage.set_caption(&detail);
             }
-            frame.append(&pic);
-            frame.set_tooltip_text(Some(&format!("{name} — preview")));
+            Prepared::Animated(path, detail) => {
+                if !stage.play_animation(&path) {
+                    stage.show_message("This animation could not be decoded");
+                }
+                stage.set_caption(&detail);
+            }
+            Prepared::Video {
+                frames,
+                step,
+                detail,
+            } => {
+                stage.play_frames(frames, step);
+                stage.set_caption(&detail);
+            }
+            Prepared::Waveform { texture, detail } => {
+                match texture {
+                    Some(texture) => {
+                        stage.show_texture(&texture);
+                        stage.set_badge("AUDIO");
+                    }
+                    None => stage.show_message("Install ffmpeg to draw an audio waveform"),
+                }
+                stage.set_caption(&detail);
+            }
+            Prepared::Font {
+                family,
+                style,
+                detail,
+            } => {
+                stage.show_font(&family, &style);
+                stage.set_caption(&detail);
+            }
+            Prepared::Text { text, detail } => {
+                stage.show_text(&text);
+                stage.set_caption(&detail);
+            }
+            Prepared::Unavailable(reason) => {
+                stage.show_message(&reason);
+                stage.set_caption("");
+            }
+        }
+    }
+}
+
+/// What the preview stage is currently animating.
+enum Playback {
+    Animation {
+        iter: gdk_pixbuf::PixbufAnimationIter,
+        picture: gtk::Picture,
+        next: Instant,
+    },
+    Frames {
+        frames: Vec<gdk::Texture>,
+        picture: gtk::Picture,
+        index: usize,
+        step: Duration,
+        next: Instant,
+        progress: gtk::ProgressBar,
+    },
+}
+
+/// The live preview area: a fixed-height frame plus a caption line. Animation
+/// and video playback are driven by one lightweight timer that is stopped as
+/// soon as a different file is selected.
+pub struct PreviewStage {
+    frame: gtk::Box,
+    stage: gtk::Box,
+    badge: gtk::Label,
+    caption: gtk::Label,
+    spinner: gtk::Spinner,
+    progress: gtk::ProgressBar,
+    source: RefCell<Option<Playback>>,
+    timer: RefCell<Option<glib::SourceId>>,
+}
+
+impl PreviewStage {
+    fn new() -> Rc<PreviewStage> {
+        let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        frame.add_css_class("preview-frame");
+        frame.set_size_request(1, 236);
+        frame.set_hexpand(true);
+        frame.set_overflow(gtk::Overflow::Hidden);
+
+        let stage = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        stage.add_css_class("preview-stage");
+        stage.set_hexpand(true);
+        stage.set_vexpand(true);
+
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&stage));
+        overlay.set_vexpand(true);
+        overlay.set_hexpand(true);
+
+        let spinner = gtk::Spinner::new();
+        spinner.add_css_class("preview-spinner");
+        spinner.set_halign(gtk::Align::Center);
+        spinner.set_valign(gtk::Align::Center);
+        spinner.start();
+        overlay.add_overlay(&spinner);
+
+        let badge = gtk::Label::new(None);
+        badge.add_css_class("preview-badge");
+        badge.set_halign(gtk::Align::End);
+        badge.set_valign(gtk::Align::Start);
+        badge.set_margin_top(8);
+        badge.set_margin_end(8);
+        badge.set_visible(false);
+        overlay.add_overlay(&badge);
+
+        let progress = gtk::ProgressBar::new();
+        progress.add_css_class("preview-progress");
+        progress.set_valign(gtk::Align::End);
+        progress.set_visible(false);
+        progress.set_size_request(-1, 3);
+        overlay.add_overlay(&progress);
+
+        frame.append(&overlay);
+
+        let caption = gtk::Label::new(None);
+        caption.add_css_class("preview-caption");
+        caption.set_xalign(0.0);
+        caption.set_wrap(true);
+        caption.set_visible(false);
+
+        Rc::new(PreviewStage {
+            frame,
+            stage,
+            badge,
+            caption,
+            spinner,
+            progress,
+            source: RefCell::new(None),
+            timer: RefCell::new(None),
+        })
+    }
+
+    fn clear_stage(&self) {
+        while let Some(child) = self.stage.first_child() {
+            self.stage.remove(&child);
         }
     }
 
-    pub fn apply_text(&self, path: &std::path::Path, text: &str) {
-        if self.current.borrow().as_deref() != Some(path) {
-            return;
+    fn stop_timer(&self) {
+        if let Some(id) = self.timer.borrow_mut().take() {
+            id.remove();
         }
-        let Some(frame) = self.frame.borrow().clone() else { return };
+    }
+
+    fn finish_loading(&self) {
+        self.spinner.stop();
+        self.spinner.set_visible(false);
+    }
+
+    fn set_badge(&self, text: &str) {
+        self.badge.set_text(text);
+        self.badge.set_visible(!text.is_empty());
+    }
+
+    fn set_caption(&self, text: &str) {
+        self.caption.set_text(text);
+        self.caption.set_visible(!text.is_empty());
+    }
+
+    fn show_texture(&self, texture: &gdk::Texture) {
+        self.stop_timer();
+        self.source.replace(None);
+        self.clear_stage();
+        let picture = preview_picture();
+        picture.set_paintable(Some(texture));
+        self.stage.append(&picture);
+        self.progress.set_visible(false);
+        self.finish_loading();
+    }
+
+    fn show_text(&self, text: &str) {
+        self.stop_timer();
+        self.source.replace(None);
+        self.clear_stage();
         let view = gtk::TextView::new();
         view.set_editable(false);
         view.set_cursor_visible(false);
@@ -577,20 +733,266 @@ impl Inspector {
         let scroller = gtk::ScrolledWindow::builder()
             .child(&view)
             .vexpand(true)
-            .min_content_height(150)
+            .hexpand(true)
             .build();
-        while let Some(child) = frame.first_child() {
-            frame.remove(&child);
+        self.stage.append(&scroller);
+        self.set_badge("TEXT");
+        self.progress.set_visible(false);
+        self.finish_loading();
+    }
+
+    fn show_message(&self, message: &str) {
+        self.stop_timer();
+        self.source.replace(None);
+        self.clear_stage();
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        body.set_valign(gtk::Align::Center);
+        body.set_halign(gtk::Align::Center);
+        body.set_margin_start(18);
+        body.set_margin_end(18);
+        let icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+        icon.set_pixel_size(32);
+        icon.set_opacity(0.5);
+        body.append(&icon);
+        let label = gtk::Label::new(Some(message));
+        label.add_css_class("hint");
+        label.set_wrap(true);
+        label.set_justify(gtk::Justification::Center);
+        body.append(&label);
+        self.stage.append(&body);
+        self.set_badge("");
+        self.progress.set_visible(false);
+        self.finish_loading();
+    }
+
+    fn show_font(&self, family: &str, style: &str) {
+        self.stop_timer();
+        self.source.replace(None);
+        self.clear_stage();
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        body.add_css_class("preview-font");
+        body.set_valign(gtk::Align::Center);
+        body.set_margin_start(16);
+        body.set_margin_end(16);
+        body.set_margin_top(10);
+        body.set_margin_bottom(10);
+
+        let title = styled_label(family, family, 22.0, gtk::pango::Weight::Normal);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title.set_tooltip_text(Some(family));
+        body.append(&title);
+
+        if !style.is_empty() {
+            let sub = gtk::Label::new(Some(style));
+            sub.add_css_class("preview-caption");
+            sub.set_xalign(0.0);
+            body.append(&sub);
         }
-        frame.append(&scroller);
+
+        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        let alphabet = styled_label(
+            "AaBbCcDdEeFfGgHhIiJjKkLlMm",
+            family,
+            17.0,
+            gtk::pango::Weight::Normal,
+        );
+        alphabet.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        body.append(&alphabet);
+
+        let digits = styled_label(
+            "0123456789  !@#$%&*()[]{}",
+            family,
+            11.0,
+            gtk::pango::Weight::Normal,
+        );
+        digits.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        body.append(&digits);
+
+        let pangram = styled_label(
+            "The quick brown fox jumps over the lazy dog.",
+            family,
+            9.5,
+            gtk::pango::Weight::Normal,
+        );
+        pangram.set_wrap(true);
+        body.append(&pangram);
+
+        self.stage.append(&body);
+        self.set_badge("FONT");
+        self.progress.set_visible(false);
+        self.finish_loading();
+    }
+
+    fn play_animation(self: &Rc<Self>, path: &Path) -> bool {
+        let animation = match gdk_pixbuf::PixbufAnimation::from_file(path) {
+            Ok(animation) => animation,
+            Err(_) => return false,
+        };
+        self.stop_timer();
+        self.source.replace(None);
+        self.clear_stage();
+        self.progress.set_visible(false);
+        self.finish_loading();
+
+        let picture = preview_picture();
+        self.stage.append(&picture);
+        if animation.is_static_image() {
+            if let Some(pixbuf) = animation.static_image() {
+                picture.set_paintable(Some(&scaled_texture(&pixbuf, 720)));
+                self.set_badge("IMAGE");
+                return true;
+            }
+            return false;
+        }
+        let iter = animation.iter(None);
+        let first = iter.pixbuf();
+        picture.set_paintable(Some(&scaled_texture(&first, 720)));
+        let delay = iter
+            .delay_time()
+            .unwrap_or(Duration::from_millis(100))
+            .max(Duration::from_millis(20));
+        self.source.replace(Some(Playback::Animation {
+            iter,
+            picture,
+            next: Instant::now() + delay,
+        }));
+        self.set_badge("ANIMATED");
+        self.start_ticker();
+        true
+    }
+
+    fn play_frames(self: &Rc<Self>, frames: Vec<gdk::Texture>, step: Duration) {
+        self.stop_timer();
+        self.source.replace(None);
+        self.clear_stage();
+        self.finish_loading();
+        if frames.is_empty() {
+            self.show_message("No video frames could be sampled");
+            return;
+        }
+        let picture = preview_picture();
+        picture.set_paintable(Some(&frames[0]));
+        self.stage.append(&picture);
+        let step = step.max(Duration::from_millis(80));
+        self.progress.set_fraction(1.0 / frames.len() as f64);
+        self.progress.set_visible(true);
+        self.set_badge("VIDEO · 5s CLIP");
+        self.source.replace(Some(Playback::Frames {
+            frames,
+            picture,
+            index: 0,
+            step,
+            next: Instant::now() + step,
+            progress: self.progress.clone(),
+        }));
+        self.start_ticker();
+    }
+
+    fn start_ticker(self: &Rc<Self>) {
+        if self.timer.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local(Duration::from_millis(20), move || {
+            let Some(stage) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            stage.tick();
+            glib::ControlFlow::Continue
+        });
+        self.timer.replace(Some(id));
+    }
+
+    fn tick(&self) {
+        let now = Instant::now();
+        let mut slot = self.source.borrow_mut();
+        let Some(playback) = slot.as_mut() else { return };
+        match playback {
+            Playback::Animation { iter, picture, next } => {
+                if now < *next {
+                    return;
+                }
+                iter.advance(SystemTime::now());
+                let pixbuf = iter.pixbuf();
+                picture.set_paintable(Some(&scaled_texture(&pixbuf, 720)));
+                let delay = iter
+                    .delay_time()
+                    .unwrap_or(Duration::from_millis(100))
+                    .max(Duration::from_millis(20));
+                *next = now + delay;
+            }
+            Playback::Frames {
+                frames,
+                picture,
+                index,
+                step,
+                next,
+                progress,
+            } => {
+                if now < *next {
+                    return;
+                }
+                *index = (*index + 1) % frames.len();
+                picture.set_paintable(Some(&frames[*index]));
+                *next = now + *step;
+                progress.set_fraction((*index + 1) as f64 / frames.len() as f64);
+            }
+        }
     }
 }
 
-fn read_text(path: &std::path::Path, limit: u64) -> Option<String> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut buf = vec![0u8; limit as usize];
-    let n = f.read(&mut buf).ok()?;
-    buf.truncate(n);
-    String::from_utf8(buf).ok()
+impl Drop for PreviewStage {
+    fn drop(&mut self) {
+        if let Some(id) = self.timer.get_mut().take() {
+            id.remove();
+        }
+    }
+}
+
+fn preview_picture() -> gtk::Picture {
+    let picture = gtk::Picture::new();
+    picture.set_content_fit(gtk::ContentFit::Contain);
+    picture.set_can_shrink(true);
+    picture.set_hexpand(true);
+    picture.set_vexpand(true);
+    picture.set_halign(gtk::Align::Fill);
+    picture.set_valign(gtk::Align::Fill);
+    picture.set_size_request(1, 1);
+    picture
+}
+
+/// Downscale an animation frame before uploading it. Animations are often
+/// larger than the panel and re-uploading full-resolution frames every tick is
+/// the difference between smooth playback and a stutter.
+fn scaled_texture(pixbuf: &gdk_pixbuf::Pixbuf, max_width: i32) -> gdk::Texture {
+    let width = pixbuf.width();
+    if width > max_width && width > 0 {
+        let height = ((pixbuf.height() as f64) * (max_width as f64) / (width as f64)).round() as i32;
+        if let Some(scaled) = pixbuf.scale_simple(
+            max_width,
+            height.max(1),
+            gdk_pixbuf::InterpType::Bilinear,
+        ) {
+            return gdk::Texture::for_pixbuf(&scaled);
+        }
+    }
+    gdk::Texture::for_pixbuf(pixbuf)
+}
+
+/// A label rendered in a specific font. Pango attributes are used instead of a
+/// widget-local stylesheet so arbitrary family names (including fonts that are
+/// not installed system-wide) need no CSS escaping.
+fn styled_label(text: &str, family: &str, size: f64, weight: gtk::pango::Weight) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    let attrs = gtk::pango::AttrList::new();
+    attrs.insert(gtk::pango::AttrString::new_family(family));
+    attrs.insert(gtk::pango::AttrSize::new(
+        (size * gtk::pango::SCALE as f64) as i32,
+    ));
+    attrs.insert(gtk::pango::AttrInt::new_weight(weight));
+    label.set_attributes(Some(&attrs));
+    label
 }

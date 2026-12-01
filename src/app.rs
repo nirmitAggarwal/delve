@@ -14,7 +14,7 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -171,6 +171,9 @@ pub struct Ui {
     pub status_progress: gtk::ProgressBar,
     pub cancel_btn: gtk::Button,
     pub narrow: Cell<bool>,
+    /// Last adaptive icon size used, so a window resize only rebuilds the grid
+    /// when the computed size actually changes.
+    pub last_icon_size: Cell<i32>,
     /// The user expanded the sidebar while the window was narrow; keep it open
     /// until the window widens again or they collapse it themselves.
     pub sidebar_expanded_narrow: Cell<bool>,
@@ -200,12 +203,22 @@ pub struct App {
     pub undo_stack: RefCell<Vec<UndoRecord>>,
     pub redo_stack: RefCell<Vec<UndoRecord>>,
     pub drag: RefCell<Option<DragState>>,
-    pub thumbs: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
-    pub thumb_pending: RefCell<HashSet<PathBuf>>,
+    /// Cached thumbnails per path, keyed by pixel bucket so changing the icon
+    /// size never reuses a preview rendered too small for the new size.
+    pub thumbs: RefCell<HashMap<PathBuf, HashMap<u32, Option<PathBuf>>>>,
+    pub thumb_pending: RefCell<HashSet<(PathBuf, u32)>>,
+    /// Decoded textures produced by the thumbnail workers, bounded in size.
+    pub thumb_textures: RefCell<crate::thumbnails::TextureCache>,
+    /// Buckets that finished since the last repaint, drained by
+    /// `refresh_thumbnails` so a finished preview touches only its own cell.
+    pub thumb_ready: RefCell<VecDeque<(PathBuf, u32)>>,
     /// Priority queue feeding the single thumbnail worker.
     pub thumb_queue: std::sync::Arc<crate::thumbnails::ThumbQueue>,
     pub ui: OnceCell<Ui>,
     pub theme_monitor: RefCell<Option<gio::FileMonitor>>,
+    /// Desktop colour-scheme handle, kept alive so a system theme switch
+    /// reaches the app while it is running.
+    pub system_theme_settings: RefCell<Option<gio::Settings>>,
     pub op_count: Cell<u32>,
     pub last_modifiers: Cell<gdk::ModifierType>,
     pub thumb_serial: Cell<u64>,
@@ -280,9 +293,12 @@ impl App {
             drag: RefCell::new(None),
             thumbs: RefCell::new(HashMap::new()),
             thumb_pending: RefCell::new(HashSet::new()),
+            thumb_textures: RefCell::new(crate::thumbnails::TextureCache::new(192 * 1024 * 1024)),
+            thumb_ready: RefCell::new(VecDeque::new()),
             thumb_queue,
             ui: OnceCell::new(),
             theme_monitor: RefCell::new(None),
+            system_theme_settings: RefCell::new(None),
             op_count: Cell::new(0),
             last_modifiers: Cell::new(gdk::ModifierType::empty()),
             thumb_serial: Cell::new(0),
@@ -301,6 +317,7 @@ impl App {
         app.install_actions();
         app.install_shortcut_tracker();
         app.restart_theme_monitor();
+        app.install_system_theme_watch();
         // Hot-plugged media must show up immediately in the sidebar and on the
         // Home dashboard.
         crate::volumes::start_monitor(&app);
@@ -861,6 +878,7 @@ impl App {
             status_progress,
             cancel_btn,
             narrow: Cell::new(false),
+            last_icon_size: Cell::new(0),
             sidebar_expanded_narrow: Cell::new(false),
             syncing_view_buttons: Cell::new(false),
             sidebar_animating: Cell::new(false),
@@ -1282,6 +1300,50 @@ impl App {
         }
     }
 
+    /// Follow the desktop light/dark preference while `system` is selected as
+    /// the theme. GTK's theme name and the desktop colour-scheme key are the
+    /// two signals desktops expose, so listen to both and re-apply on the spot.
+    pub fn install_system_theme_watch(self: &Rc<Self>) {
+        let hook: Rc<dyn Fn()> = {
+            let weak = Rc::downgrade(self);
+            Rc::new(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.reapply_system_theme();
+                }
+            })
+        };
+        if let Some(settings) = gtk::Settings::default() {
+            let on_name = hook.clone();
+            settings.connect_notify_local(Some("gtk-theme-name"), move |_, _| on_name());
+            let on_dark = hook.clone();
+            settings.connect_notify_local(Some("gtk-application-prefer-dark-theme"), move |_, _| {
+                on_dark()
+            });
+        }
+        if let Some(desktop) = crate::theme::system_color_scheme_settings() {
+            let on_scheme = hook.clone();
+            desktop.connect_changed(Some("color-scheme"), move |_, _| on_scheme());
+            *self.system_theme_settings.borrow_mut() = Some(desktop);
+        }
+    }
+
+    /// Re-apply the theme when the desktop flips light/dark. Only active while
+    /// the user selected the `system` theme, and only when the resolved
+    /// light/dark actually changed, so applying the theme cannot loop.
+    pub fn reapply_system_theme(self: &Rc<Self>) {
+        if self.settings.borrow().theme != crate::theme::SYSTEM_THEME {
+            return;
+        }
+        let wanted_dark = crate::theme::system_prefers_dark();
+        if self.theme.current.borrow().spec.dark == wanted_dark {
+            return;
+        }
+        let settings = self.settings.borrow().clone();
+        if self.theme.reload(&settings).is_ok() {
+            self.apply_window_opacity();
+        }
+    }
+
     pub fn install_canvas_drop(self: &Rc<Self>) {
         let target = gtk::DropTarget::new(
             gdk::FileList::static_type(),
@@ -1695,6 +1757,91 @@ impl App {
         }
     }
 
+    /// Icon artwork size used by the icon grid.
+    ///
+    /// In adaptive mode the size follows the width of the file view, so the
+    /// same window looks right on a 13" laptop and an ultrawide monitor. The
+    /// manual size is always clamped to the configured bounds.
+    pub fn effective_icon_size(&self) -> i32 {
+        let settings = self.settings.borrow();
+        if !settings.icon_size_auto {
+            return settings
+                .icon_size
+                .clamp(crate::settings::ICON_SIZE_MIN, crate::settings::ICON_SIZE_MAX);
+        }
+        let width = self
+            .ui
+            .get()
+            .map(|ui| {
+                let canvas = ui.canvas_stack.width();
+                if canvas > 0 {
+                    canvas
+                } else {
+                    self.window.width().saturating_sub(250)
+                }
+            })
+            .filter(|w| *w > 0)
+            .unwrap_or(820);
+        // Roughly one cell per 11 px: ~800 px gives 72 px icons, a narrow
+        // 450 px canvas gives 40 px, capped so the grid never gets huge.
+        (width / 11).clamp(crate::settings::ICON_SIZE_MIN, 120)
+    }
+
+    /// Pixel bucket the icon grid currently needs. Physical pixels (icon size
+    /// times the display scale) keep thumbnails sharp on HiDPI screens instead
+    /// of letting GTK upscale a smaller preview.
+    pub fn thumbnail_bucket(&self) -> u32 {
+        let scale = self.window.scale_factor().max(1) as u32;
+        let icon = self.effective_icon_size().max(24) as u32;
+        // The configured thumbnail size is a floor, not a cap: previews are
+        // never rendered smaller than what the grid displays, so raising it
+        // sharpens large icons and lowering it cannot blur them.
+        let configured = self.settings.borrow().thumbnail_size.max(48) as u32;
+        crate::thumbnails::bucket_for(icon.max(configured) * scale)
+    }
+
+    /// Change the icon size from the keyboard or settings. Any manual change
+    /// opts out of adaptive sizing, which is what the user just asked for.
+    pub fn zoom_icon(self: &Rc<Self>, direction: i32) {
+        let current = self.effective_icon_size();
+        let next = (current + direction * crate::settings::ICON_SIZE_STEP)
+            .clamp(crate::settings::ICON_SIZE_MIN, crate::settings::ICON_SIZE_MAX);
+        if next == current && !self.settings.borrow().icon_size_auto {
+            return;
+        }
+        {
+            let mut settings = self.settings.borrow_mut();
+            settings.icon_size_auto = false;
+            settings.icon_size = next;
+            settings.save();
+        }
+        self.apply_icon_size();
+    }
+
+    pub fn reset_icon_size(self: &Rc<Self>) {
+        {
+            let mut settings = self.settings.borrow_mut();
+            settings.icon_size_auto = false;
+            settings.icon_size = crate::settings::ICON_SIZE_DEFAULT;
+            settings.save();
+        }
+        self.apply_icon_size();
+    }
+
+    /// Repaint every icon grid after the artwork size changed.
+    pub fn apply_icon_size(self: &Rc<Self>) {
+        let ids: Vec<u64> = self
+            .tabs
+            .borrow()
+            .iter()
+            .filter(|tab| tab.state.borrow().view == ViewKind::Icon)
+            .map(|tab| tab.id)
+            .collect();
+        for id in ids {
+            self.sync_views(id);
+        }
+    }
+
     pub fn apply_density(self: &Rc<Self>) {
         let density = self.settings.borrow().density;
         let window = self.window.clone();
@@ -1952,6 +2099,26 @@ impl App {
         ui.cmd_undo.set_visible(!tight);
         ui.cmd_redo.set_visible(!tight);
         ui.view_btn_label.set_visible(width >= 760);
+
+        // Adaptive icon sizing: rebuilding the grid is expensive, so only do
+        // it when the computed size crosses a step boundary.
+        if settings.icon_size_auto {
+            let size = self.effective_icon_size();
+            let previous = ui.last_icon_size.get();
+            // The first pass must rebuild too: the grid may have been built
+            // before the panes had their final allocation.
+            let needs_rebuild = previous == 0
+                || (size - previous).abs() >= crate::settings::ICON_SIZE_STEP;
+            if needs_rebuild {
+                ui.last_icon_size.set(size);
+                let weak = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.apply_icon_size();
+                    }
+                });
+            }
+        }
 
         if narrow == was_narrow {
             ui.inspector_btn.set_visible(true);

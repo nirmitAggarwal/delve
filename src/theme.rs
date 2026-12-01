@@ -7,6 +7,7 @@
 use crate::settings::{Density, Settings};
 use gtk4 as gtk;
 use gtk4::gdk;
+use gtk4::gio;
 use gtk4::prelude::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -212,6 +213,53 @@ fn builtin_spec(id: &str) -> Option<ThemeSpec> {
 
 pub const BUILTIN_THEMES: &[(&str, &str, bool)] =
     &[("dark", "Delve Dark", true), ("light", "Delve Light", false), ("ember", "Delve Ember", true)];
+
+/// Theme id that asks Delve to follow the desktop's light/dark preference.
+pub const SYSTEM_THEME: &str = "system";
+
+/// The desktop's colour-scheme setting, when the schema is installed. Keeping
+/// the handle lets the caller react when the user flips the system theme.
+pub fn system_color_scheme_settings() -> Option<gio::Settings> {
+    let source = gio::SettingsSchemaSource::default()?;
+    let schema = source.lookup("org.gnome.desktop.interface", true)?;
+    if !schema.has_key("color-scheme") {
+        return None;
+    }
+    Some(gio::Settings::new("org.gnome.desktop.interface"))
+}
+
+/// Whether the desktop currently asks for a dark colour scheme. GNOME and the
+/// portal expose `color-scheme`; other desktops are detected from the GTK theme
+/// name (`Adwaita-dark`, `Breeze-Dark`, …).
+pub fn system_prefers_dark() -> bool {
+    if let Some(settings) = system_color_scheme_settings() {
+        match settings.string("color-scheme").as_str() {
+            "prefer-dark" => return true,
+            "prefer-light" => return false,
+            _ => {}
+        }
+    }
+    if let Some(settings) = gtk::Settings::default() {
+        if let Some(name) = settings.gtk_theme_name() {
+            return name.to_ascii_lowercase().contains("dark");
+        }
+    }
+    false
+}
+
+/// Map the stored theme id to a concrete theme. `system` resolves to a built-in
+/// from the desktop's current preference, so it switches on the spot.
+pub fn resolve_theme_id(id: &str) -> String {
+    if id == SYSTEM_THEME {
+        if system_prefers_dark() {
+            "builtin:dark".into()
+        } else {
+            "builtin:light".into()
+        }
+    } else {
+        id.to_string()
+    }
+}
 
 /// Resolve a theme id. Returns an error suitable for display when a custom theme
 /// is missing or malformed.
@@ -479,6 +527,23 @@ flowbox > flowboxchild:selected .icon-cell {
 }
 flowbox > flowboxchild:hover .icon-cell { background-color: @hover_bg; }
 flowbox > flowboxchild:focus-visible .icon-cell { box-shadow: inset 0 0 0 2px @focus_ring; }
+/* The icon grid is a virtualised GtkGridView: its cells are `child` nodes. */
+gridview.delve-icon-grid > child { background: transparent; }
+gridview.delve-icon-grid > child:selected { background: transparent; color: @text_primary; }
+gridview.delve-icon-grid > child:selected .icon-cell {
+  background-color: @sel_bg;
+  border-color: @sel_border;
+}
+gridview.delve-icon-grid > child:hover .icon-cell { background-color: @hover_bg; }
+gridview.delve-icon-grid > child:focus-visible .icon-cell,
+gridview.delve-icon-grid > child:focus .icon-cell {
+  box-shadow: inset 0 0 0 2px @focus_ring;
+}
+gridview > rubberband {
+  background-color: @accent_muted;
+  border: 1px solid @accent;
+  border-radius: 2px;
+}
 .icon-cell.drop-target { background-color: @accent_muted; border-color: @accent; }
 .icon-cell:focus-visible { box-shadow: inset 0 0 0 2px @focus_ring; }
 .icon-label { font-size: 9pt; color: @text_primary; }
@@ -500,8 +565,43 @@ flowbox > flowboxchild:focus-visible .icon-cell { box-shadow: inset 0 0 0 2px @f
 .cell-meta { font-size: 9pt; color: @text_secondary; }
 .cell-muted { font-size: 9pt; color: @text_muted; }
 .column-header { color: @text_muted; font-size: 8.5pt; font-weight: 600; }
+
+/* ---------- detail view ---------- */
+columnview.delve-detail header { background-color: @canvas_bg; min-height: 34px; }
+columnview.delve-detail header label { color: @text_muted; font-size: 8pt; font-weight: 700; }
+columnview.delve-detail listview > row { min-height: 32px; }
+columnview.delve-detail listview > row:hover { background-color: @hover_bg; }
+columnview.delve-detail listview > row:selected { background-color: @sel_bg; color: @text_primary; }
+columnview.delve-detail listview > row:selected .cell-meta { color: @text_primary; }
+.delve-detail .cell-num { color: @text_secondary; }
+.cell-name.folder-name { color: @accent; font-weight: 600; }
+
+/* ---------- recursive view ---------- */
+.delve-recursive { background-color: @canvas_bg; color: @text_primary; }
+.delve-recursive > row { min-height: 30px; color: @text_primary; }
+.delve-recursive > row:hover { background-color: @hover_bg; }
+.delve-recursive > row:selected { background-color: @sel_bg; color: @text_primary; }
+.delve-recursive .cell-name { color: @text_primary; }
+.delve-recursive .cell-name.folder-name { color: @accent; }
+.delve-recursive .cell-muted { color: @text_muted; }
+.delve-recursive .cell-meta { color: @text_secondary; }
+.delve-recursive .recursive-expander { color: @text_secondary; }
+.recursive-header {
+  min-height: 28px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid @border_subtle;
+}
+.recursive-header label { font-size: 8pt; font-weight: 700; color: @text_muted; }
+.tree-guide-line { background-color: @border_subtle; }
+.recursive-expander { min-width: 22px; min-height: 22px; padding: 0; border-radius: 6px; }
+.recursive-expander:hover { background-color: @hover_bg; }
+.recursive-rel { font-size: 8pt; }
+.recursive-count { font-size: 8.5pt; }
+.recursive-size { font-size: 8.5pt; color: @text_secondary; }
 row:selected, .selected { color: @text_primary; }
-listview, columnview, list, flowbox { background-color: transparent; }
+listview, columnview, list, flowbox, gridview { background-color: transparent; color: @text_primary; }
+listview > row, columnview > listview > row { color: @text_primary; }
 listview > row, columnview > listview > row { border-radius: 0; }
 listview > row:selected, columnview > listview > row:selected { background-color: @sel_bg; color: @text_primary; }
 listview > row:hover { background-color: @hover_bg; }
@@ -518,6 +618,18 @@ listview > row:hover { background-color: @hover_bg; }
 .meta-key { font-size: 9pt; color: @text_muted; }
 .meta-value { font-size: 9pt; color: @text_primary; }
 .preview-frame { background-color: @canvas_bg; border: 1px solid @border_subtle; border-radius: @radius_medium; }
+.preview-stage { background-color: @canvas_bg; }
+.preview-badge {
+  font-size: 8pt; font-weight: 700; letter-spacing: 0.04em;
+  color: @text_primary; background-color: alpha(@floating_bg, 0.9);
+  border: 1px solid @border_strong; border-radius: 999px; padding: 1px 8px;
+}
+.preview-caption { font-size: 8.5pt; color: @text_muted; }
+.preview-spinner { color: @accent; }
+.preview-progress { background: transparent; }
+.preview-progress trough { background-color: alpha(@border_strong, 0.45); border-radius: 0; min-height: 3px; }
+.preview-progress progress { background-color: @accent; border-radius: 0; min-height: 3px; }
+.preview-font { background-color: @canvas_bg; }
 .preview-text { font-family: monospace; font-size: 8.5pt; color: @text_secondary; }
 .chip {
   border-radius: 999px; padding: 1px 9px; font-size: 8.5pt;
@@ -629,16 +741,16 @@ paned > separator:hover { background-color: @accent; }
 /// themeable sheet so every custom theme inherits the same polish. Metric
 /// tokens are substituted over the combined sheet afterwards.
 const POLISH_CSS: &str = r#"
-/* ---------- glass surfaces ---------- */
-window.delve { background-color: alpha(@window_bg, 0.6); }
+/* ---------- solid theme surfaces ---------- */
+window.delve { background-color: @window_bg; }
 .delve-shell { background-color: transparent; }
-.delve-tabbar { background-color: alpha(@tab_bg, 0.55); }
-.delve-navbar { background-color: alpha(@toolbar_bg, 0.55); }
-.delve-commandbar { background-color: alpha(@toolbar_bg, 0.42); border-bottom: 1px solid @border_subtle; }
-.delve-statusbar { background-color: alpha(@toolbar_bg, 0.42); }
-.delve-sidebar { background-color: alpha(@sidebar_bg, 0.55); border-right: 1px solid @border_subtle; }
-.delve-canvas, .delve-sidebar-scroller { background-color: alpha(@canvas_bg, 0.55); }
-.inspector-root { background-color: alpha(@inspector_bg, 0.55); border-left: 1px solid @border_subtle; }
+.delve-tabbar { background-color: @tab_bg; }
+.delve-navbar { background-color: @toolbar_bg; }
+.delve-commandbar { background-color: @toolbar_bg; border-bottom: 1px solid @border_subtle; }
+.delve-statusbar { background-color: @toolbar_bg; }
+.delve-sidebar { background-color: @sidebar_bg; border-right: 1px solid @border_subtle; }
+.delve-canvas, .delve-sidebar-scroller { background-color: @canvas_bg; }
+.inspector-root { background-color: @inspector_bg; border-left: 1px solid @border_subtle; }
 
 /* ---------- nested radii: outer = inner + surrounding padding ---------- */
 .icon-cell { border-radius: 12px; padding: 8px 6px; }
@@ -648,7 +760,7 @@ button, entry, dropdown, spinbutton, .delve-entry, .sidebar-row, .command-button
 /* ---------- lightweight, readable popovers ---------- */
 popover.background { background: transparent; border: none; box-shadow: none; padding: 0; }
 popover > contents {
-  background-color: alpha(@floating_bg, 0.97);
+  background-color: @floating_bg;
   border: 1px solid @border_strong;
   border-radius: 14px;
   box-shadow: 0 12px 30px @shadow;
@@ -716,6 +828,65 @@ button, .sidebar-row, .command-button, .icon-cell, .detail-row, .delve-tab, .cru
 
 /* ---------- treemap legend ---------- */
 .treemap-legend-bar { border-radius: 999px; }
+
+/* ---------- settings window ---------- */
+window.delve-settings { background-color: @window_bg; }
+.settings-shell { background-color: @window_bg; }
+.settings-rail {
+  background-color: @sidebar_bg;
+  border-right: 1px solid @border_subtle;
+}
+.settings-brand { padding: 26px 22px 18px 22px; border-bottom: 1px solid @border_subtle; }
+.settings-nav-scroller { background: transparent; }
+.settings-nav { background: transparent; padding: 8px 10px; }
+.settings-nav row {
+  background-color: transparent;
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin: 1px 0;
+  color: @text_secondary;
+  min-height: 24px;
+}
+.settings-nav row:hover { background-color: @hover_bg; color: @text_primary; }
+.settings-nav row:selected {
+  background-color: @accent_muted;
+  color: @text_primary;
+  box-shadow: inset 0 0 0 1px @border_selected;
+}
+.settings-nav row:selected image { color: @accent; }
+.settings-nav row label { font-size: 10pt; font-weight: 600; }
+.settings-nav-icon { -gtk-icon-size: 16px; }
+.settings-rail-footer { padding: 14px 22px 20px 22px; }
+.settings-content { background-color: @window_bg; }
+.settings-stack { background: transparent; }
+.settings-scroller, .settings-scroller > viewport { background: transparent; }
+.settings-page { background: transparent; }
+.settings-page-title { font-size: 21pt; font-weight: 800; }
+.settings-page-subtitle { font-size: 9.5pt; color: @text_secondary; }
+.settings-body > box {
+  background-color: @floating_bg;
+  border: 1px solid @border_subtle;
+  border-radius: 12px;
+  padding: 11px 14px;
+}
+.settings-body .section-title { margin-top: 12px; padding: 4px 4px 0 4px; }
+.range-value {
+  font-size: 8.5pt;
+  font-weight: 700;
+  color: @text_primary;
+  background-color: @accent_muted;
+  border: 1px solid @border_selected;
+  border-radius: 999px;
+  padding: 1px 9px;
+  min-width: 52px;
+}
+.font-choice { min-width: 200px; }
+.settings-footer {
+  padding: 10px 26px;
+  background-color: @toolbar_bg;
+  border-top: 1px solid @border_subtle;
+}
+.settings-done { border-radius: 999px; padding: 4px 20px; }
 
 /* ---------- properties ---------- */
 .stat-card {
@@ -826,7 +997,7 @@ impl ThemeManager {
     /// Apply the theme selected in settings, keeping the previous theme if the
     /// new one cannot be parsed.
     pub fn apply(&self, settings: &Settings) {
-        match load_theme(&settings.theme) {
+        match load_theme(&resolve_theme_id(&settings.theme)) {
             Ok(theme) => {
                 let css = theme.css();
                 match self.try_load(&self.provider, &css) {
@@ -896,31 +1067,40 @@ impl ThemeManager {
                 crate::util::css_string(&settings.ui_font)
             ));
         }
+        if settings.ui_font_size > 0.0 {
+            css.push_str(&format!(
+                "window {{ font-size: {:.1}pt; }}\n",
+                settings.ui_font_size.clamp(7.0, 24.0)
+            ));
+        }
         if !settings.mono_font.is_empty() {
             css.push_str(&format!(
                 ".mono, .preview-text, .mono-path {{ font-family: \"{}\"; }}\n",
                 crate::util::css_string(&settings.mono_font)
             ));
         }
-        // Background opacity is applied only to surfaces. Text, icons, selection
-        // fills and hover states keep the theme's full-strength colours.
+        // Surfaces stay solid theme colours unless the user explicitly asks for
+        // translucency. Text, icons, selection fills and hover states always
+        // keep the theme's full-strength colours.
         let mut alpha = settings.window_opacity.clamp(0.35, 1.0);
         if settings.transparency {
             alpha = alpha.min(0.90);
         }
-        css.push_str(&format!(
-            "window.delve, .delve-root {{ background-color: alpha(@window_bg, {alpha:.3}); }}\n\
-             .delve-shell {{ background-color: transparent; }}\n\
-             .delve-sidebar {{ background-color: alpha(@sidebar_bg, {alpha:.3}); }}\n\
-             .delve-sidebar-scroller {{ background-color: transparent; }}\n\
-             .delve-inspector, .inspector-root {{ background-color: alpha(@inspector_bg, {alpha:.3}); }}\n\
-             .delve-canvas {{ background-color: alpha(@canvas_bg, {alpha:.3}); }}\n\
-             .delve-toolbar, .delve-navbar, .delve-commandbar, .delve-statusbar {{ background-color: alpha(@toolbar_bg, {alpha:.3}); }}\n\
-             .delve-tabbar {{ background-color: alpha(@tab_bg, {alpha:.3}); }}\n\
-             .delve-tabbar-scrolled {{ background-color: transparent; }}\n\
-             .delve-tab {{ background-color: alpha(@tab_bg, {alpha:.3}); }}\n\
-             .delve-tab.active {{ background-color: alpha(@tab_active_bg, {alpha:.3}); }}\n"
-        ));
+        if settings.transparency || alpha < 0.999 {
+            css.push_str(&format!(
+                "window.delve, .delve-root {{ background-color: alpha(@window_bg, {alpha:.3}); }}\n\
+                 .delve-shell {{ background-color: transparent; }}\n\
+                 .delve-sidebar {{ background-color: alpha(@sidebar_bg, {alpha:.3}); }}\n\
+                 .delve-sidebar-scroller {{ background-color: transparent; }}\n\
+                 .delve-inspector, .inspector-root {{ background-color: alpha(@inspector_bg, {alpha:.3}); }}\n\
+                 .delve-canvas {{ background-color: alpha(@canvas_bg, {alpha:.3}); }}\n\
+                 .delve-toolbar, .delve-navbar, .delve-commandbar, .delve-statusbar {{ background-color: alpha(@toolbar_bg, {alpha:.3}); }}\n\
+                 .delve-tabbar {{ background-color: alpha(@tab_bg, {alpha:.3}); }}\n\
+                 .delve-tabbar-scrolled {{ background-color: transparent; }}\n\
+                 .delve-tab {{ background-color: alpha(@tab_bg, {alpha:.3}); }}\n\
+                 .delve-tab.active {{ background-color: alpha(@tab_active_bg, {alpha:.3}); }}\n"
+            ));
+        }
         let _ = self.try_load(&self.overrides, &css);
     }
 
@@ -1179,7 +1359,7 @@ pub fn list_custom_themes() -> Vec<String> {
 fn dashboard_css() -> &'static str {
     r#"
 .dash-card {
-  background-color: alpha(@floating_bg, 0.55);
+  background-color: @floating_bg;
   border: 1px solid @border_subtle;
   border-radius: 14px;
   padding: 14px 16px;

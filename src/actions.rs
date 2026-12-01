@@ -334,33 +334,54 @@ impl App {
     }
 
     /// Queue previews for items the user cannot see yet.
-    pub fn queue_thumbnails(self: &Rc<Self>, jobs: Vec<(PathBuf, Entry)>, size: u32) {
-        self.queue_thumbnails_with_priority(jobs, size, false);
+    pub fn queue_thumbnails(self: &Rc<Self>, jobs: Vec<(PathBuf, Entry)>, bucket: u32) {
+        self.queue_thumbnails_with_priority(jobs, bucket, false);
     }
 
     /// Queue previews for the currently visible items so they are decoded before
     /// anything further down the folder.
-    pub fn queue_visible_thumbnails(self: &Rc<Self>, jobs: Vec<(PathBuf, Entry)>, size: u32) {
-        self.queue_thumbnails_with_priority(jobs, size, true);
+    pub fn queue_visible_thumbnails(self: &Rc<Self>, jobs: Vec<(PathBuf, Entry)>, bucket: u32) {
+        self.queue_thumbnails_with_priority(jobs, bucket, true);
     }
 
     fn queue_thumbnails_with_priority(
         self: &Rc<Self>,
         jobs: Vec<(PathBuf, Entry)>,
-        size: u32,
+        bucket: u32,
         urgent: bool,
     ) {
-        let size = size.max(32);
+        let bucket = bucket.max(32);
         let cache = self.thumbs.borrow();
         let mut pending = self.thumb_pending.borrow_mut();
         for (path, entry) in jobs {
-            if cache.contains_key(&path) || pending.contains(&path) {
+            let cached = cache
+                .get(&path)
+                .map(|buckets| buckets.contains_key(&bucket))
+                .unwrap_or(false);
+            if cached || pending.contains(&(path.clone(), bucket)) {
                 continue;
             }
             // A suppressed preview (unsupported type, missing decoder) is kept
             // in the cache as `None` so it is never attempted twice.
-            if self.thumb_queue.push(entry, size, urgent) {
-                pending.insert(path);
+            if self.thumb_queue.push(entry, bucket, urgent) {
+                pending.insert((path, bucket));
+            }
+        }
+    }
+
+    /// Ask the workers to turn already-cached thumbnail files into textures.
+    ///
+    /// The UI thread never decodes an image, so painting a screenful that is
+    /// cached on disk but not yet in memory stays responsive.
+    pub fn request_textures(self: &Rc<Self>, jobs: Vec<(PathBuf, Entry)>, bucket: u32) {
+        let mut pending = self.thumb_pending.borrow_mut();
+        for (path, entry) in jobs {
+            let key = (path.clone(), bucket);
+            if self.thumb_textures.borrow().get(&key).is_some() || pending.contains(&key) {
+                continue;
+            }
+            if self.thumb_queue.push(entry, bucket, true) {
+                pending.insert(key);
             }
         }
     }
@@ -378,12 +399,21 @@ impl App {
         });
     }
 
-    /// Re-apply cached thumbnails to icon views (batched inside the view).
+    /// Apply the previews that finished since the last pass.
+    ///
+    /// Only the cells whose texture is new are touched, so a folder of hundreds
+    /// of images does not rescan its whole grid for every decoded thumbnail.
     pub fn refresh_thumbnails(self: &Rc<Self>) {
         self.thumb_refresh_scheduled.set(false);
+        let ready: Vec<(PathBuf, u32)> = self.thumb_ready.borrow_mut().drain(..).collect();
+        if ready.is_empty() {
+            return;
+        }
         let tabs = self.tabs.borrow();
         for tab in tabs.iter() {
-            tab.views.icon.apply_thumbnails(self);
+            for (path, bucket) in &ready {
+                tab.views.icon.apply_thumbnail(self, path, *bucket);
+            }
         }
     }
 
@@ -668,7 +698,7 @@ impl App {
         let Some(tab) = self.active_tab() else { return };
         let tab_id = tab.id;
         let anchor: gtk::Widget = match tab.state.borrow().view {
-            ViewKind::Icon => tab.views.icon.flow.clone().upcast(),
+            ViewKind::Icon => tab.views.icon.list.clone().upcast(),
             ViewKind::Detail => tab.views.detail.selected_anchor_widget(),
             ViewKind::Recursive => tab.views.recursive.list_widget().clone().upcast(),
             _ => self.window.clone().upcast(),
@@ -1263,6 +1293,9 @@ impl App {
             ("forward", Box::new(|a| a.go_forward())),
             ("up", Box::new(|a| a.go_up())),
             ("hidden", Box::new(|a| a.toggle_hidden())),
+            ("icon-zoom-in", Box::new(|a| a.zoom_icon(1))),
+            ("icon-zoom-out", Box::new(|a| a.zoom_icon(-1))),
+            ("icon-zoom-reset", Box::new(|a| a.reset_icon_size())),
             ("new-folder", Box::new(|a| a.create_folder_or_file(true))),
             ("refresh", Box::new(|a| {
                 if let Some(tab) = a.active_tab() {
@@ -1347,6 +1380,44 @@ impl App {
             };
             if id == "redo" && !accels.contains(&"<Control>y") {
                 accels.push("<Control>y");
+            }
+            // Accelerators match keyvals, not key caps: Shift+equal already
+            // sends `plus`, Shift+minus sends `underscore` and Shift+0 sends
+            // `parenright`. Without those aliases the shrink and reset
+            // shortcuts silently never fired. Plain Ctrl variants are also
+            // offered because that is what most other apps use.
+            if id == "icon-zoom-in" {
+                for extra in [
+                    "<Control><Shift>equal",
+                    "<Control><Shift>KP_Add",
+                    "<Control>plus",
+                    "<Control>equal",
+                    "<Control>KP_Add",
+                ] {
+                    if !accels.contains(&extra) {
+                        accels.push(extra);
+                    }
+                }
+            }
+            if id == "icon-zoom-out" {
+                for extra in [
+                    "<Control><Shift>underscore",
+                    "<Control><Shift>KP_Subtract",
+                    "<Control>minus",
+                    "<Control>underscore",
+                    "<Control>KP_Subtract",
+                ] {
+                    if !accels.contains(&extra) {
+                        accels.push(extra);
+                    }
+                }
+            }
+            if id == "icon-zoom-reset" {
+                for extra in ["<Control><Shift>parenright", "<Control>0", "<Control>parenright"] {
+                    if !accels.contains(&extra) {
+                        accels.push(extra);
+                    }
+                }
             }
             // Some desktops reserve Super+Space for their own launcher. Keep a
             // secondary accelerator so Spotlight remains reachable.

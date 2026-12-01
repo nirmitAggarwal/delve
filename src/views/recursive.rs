@@ -98,8 +98,7 @@ impl RecursiveView {
             let strong = Rc::downgrade(app);
             refresh.connect_clicked(move |_| {
                 if let Some(app) = strong.upgrade() {
-                    let depth = app.recursive_depth(tab_id);
-                    app.start_scan(tab_id, depth, true);
+                    app.start_scan(tab_id, crate::nav_impl::RECURSIVE_INITIAL_DEPTH, true);
                 }
             });
         }
@@ -112,6 +111,29 @@ impl RecursiveView {
         summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
         bar.append(&summary);
         root.append(&bar);
+
+        // A quiet column strip anchors the name, item count and size columns so
+        // long recursive listings stay easy to scan.
+        let column_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        column_header.add_css_class("recursive-header");
+        column_header.set_margin_start(10);
+        column_header.set_margin_end(10);
+        let indent = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        indent.set_size_request(56, -1);
+        column_header.append(&indent);
+        let name_head = gtk::Label::new(Some("NAME"));
+        name_head.set_xalign(0.0);
+        name_head.set_hexpand(true);
+        column_header.append(&name_head);
+        let items_head = gtk::Label::new(Some("ITEMS"));
+        items_head.set_width_chars(14);
+        items_head.set_xalign(1.0);
+        column_header.append(&items_head);
+        let size_head = gtk::Label::new(Some("SIZE"));
+        size_head.set_width_chars(9);
+        size_head.set_xalign(1.0);
+        column_header.append(&size_head);
+        root.append(&column_header);
 
         let progress = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         progress.add_css_class("banner");
@@ -146,7 +168,7 @@ impl RecursiveView {
         let list = gtk::ListView::builder()
             .model(&selection)
             .single_click_activate(false)
-            .show_separators(true)
+            .show_separators(false)
             .build();
         list.add_css_class("delve-recursive");
         list.set_factory(Some(&row_factory(app, tab_id)));
@@ -196,11 +218,17 @@ impl RecursiveView {
             let strong = Rc::downgrade(app);
             let rows_ref = rows.clone();
             list.connect_activate(move |_, position| {
-                if let Some(row) = rows_ref.borrow().get(position as usize) {
-                    if let Some(app) = strong.upgrade() {
-                        let entry = Entry::from_path(row.path.clone(), row.name.clone());
-                        app.open_entry(tab_id, &entry);
-                    }
+                // Copy the row out before opening it: opening a folder navigates
+                // and syncs this view synchronously, which replaces `rows`.
+                // Holding the borrow across that call panicked the app.
+                let row = rows_ref
+                    .borrow()
+                    .get(position as usize)
+                    .map(|row| (row.path.clone(), row.name.clone()));
+                let Some((path, name)) = row else { return };
+                if let Some(app) = strong.upgrade() {
+                    let entry = Entry::from_path(path, name);
+                    app.open_entry(tab_id, &entry);
                 }
             });
         }
@@ -363,18 +391,26 @@ impl RecursiveView {
             root_path: &std::path::Path,
         ) {
             let node = &scan.nodes[idx];
+            // For a second line under the name, show the containing folder
+            // rather than repeating the file name itself.
             let rel = node
                 .entry
                 .path
-                .strip_prefix(root_path)
+                .parent()
+                .and_then(|parent| parent.strip_prefix(root_path).ok())
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
             let kids = children.get(&idx).cloned().unwrap_or_default();
-            let expanded = !collapsed.contains(&node.entry.path);
+            // Folders that have not been listed yet start collapsed: the first
+            // click loads them instead of hiding an already-empty branch.
+            let expanded = !collapsed.contains(&node.entry.path)
+                && (node.scanned || !kids.is_empty());
             rows.push(RowItem {
                 node: idx,
                 depth: node.depth,
-                has_children: !kids.is_empty(),
+                // A folder at the scan's depth limit has not been listed yet:
+                // show its expander so the user can load it on demand.
+                has_children: !kids.is_empty() || (node.entry.is_dir && !node.scanned),
                 expanded,
                 path: node.entry.path.clone(),
                 name: node.entry.name.clone(),
@@ -460,39 +496,53 @@ fn row_factory(app_ref: &Rc<App>, tab_id: u64) -> gtk::SignalListItemFactory {
     let bind_weak = Rc::downgrade(app_ref);
     factory.connect_setup(move |_, item| {
         let Some(list_item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.set_margin_top(2);
-        row.set_margin_bottom(2);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.add_css_class("recursive-row");
+        row.set_margin_start(10);
+        row.set_margin_end(10);
+        row.set_margin_top(1);
+        row.set_margin_bottom(1);
+        // One 16 px column per ancestor level, each drawing a hairline guide,
+        // so the hierarchy is visible instead of implied by indentation alone.
+        let guides = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        guides.add_css_class("tree-guides");
+        row.append(&guides);
         let arrow = gtk::Button::from_icon_name("pan-end-symbolic");
         arrow.add_css_class("flat");
-        arrow.set_size_request(20, 20);
+        arrow.add_css_class("recursive-expander");
         arrow.set_valign(gtk::Align::Center);
         row.append(&arrow);
         let image = gtk::Image::new();
-        image.set_pixel_size(16);
+        image.set_pixel_size(18);
         row.append(&image);
         let name_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         name_box.set_hexpand(true);
+        name_box.set_valign(gtk::Align::Center);
         let name = gtk::Label::new(None);
         name.add_css_class("cell-name");
+        name.add_css_class("recursive-name");
         name.set_xalign(0.0);
         name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         name_box.append(&name);
         let rel = gtk::Label::new(None);
         rel.add_css_class("cell-muted");
+        rel.add_css_class("recursive-rel");
         rel.set_xalign(0.0);
         rel.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         rel.set_visible(false);
         name_box.append(&rel);
+        let name_box_click = name_box.clone();
         row.append(&name_box);
         let detail = gtk::Label::new(None);
         detail.add_css_class("cell-muted");
+        detail.add_css_class("recursive-count");
         detail.set_width_chars(14);
         detail.set_xalign(1.0);
         detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
         row.append(&detail);
         let size = gtk::Label::new(None);
         size.add_css_class("cell-meta");
+        size.add_css_class("recursive-size");
         size.set_width_chars(9);
         size.set_xalign(1.0);
         row.append(&size);
@@ -516,15 +566,13 @@ fn row_factory(app_ref: &Rc<App>, tab_id: u64) -> gtk::SignalListItemFactory {
                 if path.as_os_str().is_empty() || !path.is_dir() {
                     return;
                 }
-                let collapsed = app
-                    .tab_by_id(tab_id)
-                    .map(|t| t.state.borrow().collapsed.contains(&path))
-                    .unwrap_or(false);
-                if collapsed {
-                    app.toggle_collapsed(tab_id, &path);
-                }
+                // Clicking a row opens that folder; deeper levels load only
+                // when asked for.
+                app.expand_recursive_folder(tab_id, &path);
             });
-            row.add_controller(click);
+            // Only the name area expands the row; the arrow keeps its own
+            // toggle so clicking it can collapse as well as expand.
+            name_box_click.add_controller(click);
         }
 
         // Expander click -> toggle in tab state.
@@ -550,15 +598,45 @@ fn row_factory(app_ref: &Rc<App>, tab_id: u64) -> gtk::SignalListItemFactory {
         let Some(row) = list_item.child().and_then(|c| c.downcast::<gtk::Box>().ok()) else {
             return;
         };
-        let arrow = row.first_child().and_then(|c| c.downcast::<gtk::Button>().ok());
-        let image = row
-            .first_child()
-            .and_then(|c| c.next_sibling())
+        let guides = row.first_child().and_then(|c| c.downcast::<gtk::Box>().ok());
+        if let Some(guides) = &guides {
+            while let Some(child) = guides.first_child() {
+                guides.remove(&child);
+            }
+            for _ in 0..rowdata.depth {
+                let cell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                cell.add_css_class("tree-guide");
+                cell.set_size_request(16, -1);
+                cell.set_vexpand(true);
+                let line = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                line.add_css_class("tree-guide-line");
+                line.set_size_request(1, -1);
+                line.set_vexpand(true);
+                line.set_halign(gtk::Align::Start);
+                line.set_margin_start(7);
+                cell.append(&line);
+                guides.append(&cell);
+            }
+        }
+        let arrow = guides
+            .as_ref()
+            .and_then(|g| g.next_sibling())
+            .and_then(|c| c.downcast::<gtk::Button>().ok());
+        let image = arrow
+            .as_ref()
+            .and_then(|a| a.next_sibling())
             .and_then(|c| c.downcast::<gtk::Image>().ok());
-        if let Some(image) = image {
+        // Resolve the name box before the icon is swapped: removing the old
+        // image detaches it from the row, so its sibling chain goes stale and
+        // the name label would never receive text.
+        let name_box = image
+            .as_ref()
+            .and_then(|i| i.next_sibling())
+            .and_then(|c| c.downcast::<gtk::Box>().ok());
+        if let Some(image) = &image {
             let entry = Entry::from_path(rowdata.path.clone(), rowdata.name.clone());
-            let replacement = entry_icon(&app, &entry, 16);
-            row.remove(&image);
+            let replacement = entry_icon(&app, &entry, 18);
+            row.remove(image);
             row.insert_child_after(&replacement, arrow.as_ref());
         }
         if let Some(arrow) = arrow {
@@ -570,14 +648,14 @@ fn row_factory(app_ref: &Rc<App>, tab_id: u64) -> gtk::SignalListItemFactory {
             });
             arrow.set_tooltip_text(Some(&rowdata.path.display().to_string()));
         }
-        let name_box = row
-            .first_child()
-            .and_then(|c| c.next_sibling())
-            .and_then(|c| c.next_sibling())
-            .and_then(|c| c.downcast::<gtk::Box>().ok());
         if let Some(name_box) = name_box {
             if let Some(name) = name_box.first_child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
                 name.set_label(&rowdata.name);
+                if rowdata.is_dir {
+                    name.add_css_class("folder-name");
+                } else {
+                    name.remove_css_class("folder-name");
+                }
             }
             if let Some(rel) = name_box
                 .first_child()
@@ -585,16 +663,17 @@ fn row_factory(app_ref: &Rc<App>, tab_id: u64) -> gtk::SignalListItemFactory {
                 .and_then(|c| c.downcast::<gtk::Label>().ok())
             {
                 rel.set_label(&rowdata.relative);
-                rel.set_visible(!rowdata.relative.is_empty() && rowdata.depth > 1);
+                rel.set_visible(!rowdata.relative.is_empty());
             }
-            row.set_margin_start(rowdata.depth.saturating_sub(1) as i32 * 14);
         }
         let detail = row.last_child()
             .and_then(|c| c.prev_sibling())
             .and_then(|c| c.downcast::<gtk::Label>().ok());
         if let Some(detail) = detail {
-            let detail_text = if rowdata.is_dir {
+            let detail_text = if rowdata.is_dir && rowdata.children > 0 {
                 format!("{} items", rowdata.children)
+            } else if rowdata.is_dir {
+                "empty".to_string()
             } else {
                 String::new()
             };

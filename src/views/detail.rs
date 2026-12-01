@@ -21,7 +21,6 @@ pub struct DetailView {
     entries: Rc<RefCell<Vec<Entry>>>,
     index: Rc<RefCell<HashMap<PathBuf, u32>>>,
     syncing: Rc<Cell<bool>>,
-    headers: Rc<RefCell<HashMap<SortField, gtk::Button>>>,
     pub columns: Rc<RefCell<Vec<(SortField, gtk::ColumnViewColumn)>>>,
 }
 
@@ -42,7 +41,7 @@ impl DetailView {
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let column_view = gtk::ColumnView::builder()
             .model(&selection)
-            .show_row_separators(true)
+            .show_row_separators(false)
             .show_column_separators(false)
             .reorderable(true)
             .build();
@@ -59,39 +58,38 @@ impl DetailView {
         let syncing = Rc::new(Cell::new(false));
         let entries: Rc<RefCell<Vec<Entry>>> = Rc::new(RefCell::new(Vec::new()));
         let index: Rc<RefCell<HashMap<PathBuf, u32>>> = Rc::new(RefCell::new(HashMap::new()));
-        let headers: Rc<RefCell<HashMap<SortField, gtk::Button>>> = Rc::new(RefCell::new(HashMap::new()));
         let columns: Rc<RefCell<Vec<(SortField, gtk::ColumnViewColumn)>>> = Rc::new(RefCell::new(Vec::new()));
 
         for (key, field, width) in COLUMNS {
-            let column = gtk::ColumnViewColumn::new(Some(field.label()), None::<gtk::ListItemFactory>);
+            let column = gtk::ColumnViewColumn::new(None, None::<gtk::ListItemFactory>);
             column.set_resizable(true);
             column.set_fixed_width(*width);
             column.set_expand(*key == "name");
-            column.set_title(Some(field.label()));
+            column.set_title(Some(&field.label().to_uppercase()));
 
             match *key {
                 "name" => column.set_factory(Some(&name_factory(app, tab_id))),
-                "type" => column.set_factory(Some(&text_factory(app, tab_id, |app, e| {
+                "type" => column.set_factory(Some(&text_factory(app, tab_id, gtk::Align::Start, |app, e| {
                     e.type_label()
                 }))),
-                "size" => column.set_factory(Some(&text_factory(app, tab_id, |app, e| {
+                "size" => column.set_factory(Some(&text_factory(app, tab_id, gtk::Align::End, |app, e| {
                     if e.is_dir {
                         "—".to_string()
                     } else {
                         format_size(app, e.size)
                     }
                 }))),
-                "modified" => column.set_factory(Some(&text_factory(app, tab_id, |_, e| {
+                "modified" => column.set_factory(Some(&text_factory(app, tab_id, gtk::Align::Start, |_, e| {
                     crate::fs::format_time(e.modified)
                 }))),
-                "created" => column.set_factory(Some(&text_factory(app, tab_id, |_, e| {
+                "created" => column.set_factory(Some(&text_factory(app, tab_id, gtk::Align::Start, |_, e| {
                     crate::fs::format_time(e.created)
                 }))),
-                "permissions" => column.set_factory(Some(&text_factory(app, tab_id, |_, e| {
+                "permissions" => column.set_factory(Some(&text_factory(app, tab_id, gtk::Align::Start, |_, e| {
                     e.permissions_string()
                 }))),
-                "owner" => column.set_factory(Some(&text_factory(app, tab_id, |_, e| e.owner_name()))),
-                "tags" => column.set_factory(Some(&text_factory(app, tab_id, |app, e| {
+                "owner" => column.set_factory(Some(&text_factory(app, tab_id, gtk::Align::Start, |_, e| e.owner_name()))),
+                "tags" => column.set_factory(Some(&text_factory(app, tab_id, gtk::Align::Start, |app, e| {
                     tag_summary(app, &e.path)
                 }))),
                 _ => {}
@@ -213,7 +211,6 @@ impl DetailView {
             entries,
             index,
             syncing,
-            headers,
             columns,
         }
     }
@@ -262,7 +259,7 @@ impl DetailView {
                 .map(|t| t.state.borrow().sort)
                 .unwrap_or_default()
         };
-        for (field, button) in self.headers.borrow().iter() {
+        for (field, column) in self.columns.borrow().iter() {
             let arrow = if *field == sort.field {
                 if sort.ascending {
                     "  ▲"
@@ -272,8 +269,8 @@ impl DetailView {
             } else {
                 ""
             };
-            button.set_label(&format!("{}{}", field.label(), arrow));
-            button.set_tooltip_text(Some(&format!("Sort by {}", field.label())));
+            let title = format!("{}{}", field.label().to_uppercase(), arrow);
+            column.set_title(Some(&title));
         }
     }
 
@@ -322,11 +319,11 @@ fn name_factory(app: &Rc<App>, tab_id: u64) -> gtk::SignalListItemFactory {
     let weak = Rc::downgrade(app);
     factory.connect_setup(move |_, item| {
         let Some(list_item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.set_margin_start(6);
-        row.set_margin_end(4);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+        row.set_margin_start(10);
+        row.set_margin_end(8);
         let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        holder.set_size_request(18, 18);
+        holder.set_size_request(20, 20);
         holder.set_halign(gtk::Align::Center);
         holder.set_valign(gtk::Align::Center);
         holder.set_overflow(gtk::Overflow::Hidden);
@@ -383,10 +380,15 @@ fn name_factory(app: &Rc<App>, tab_id: u64) -> gtk::SignalListItemFactory {
             while let Some(child) = holder.first_child() {
                 holder.remove(&child);
             }
-            holder.append(&entry_icon(&app, &entry, 18));
+            holder.append(&entry_icon(&app, &entry, 20));
         }
         if let Some(label) = row.first_child().and_then(|c| c.next_sibling()).and_then(|c| c.downcast::<gtk::Label>().ok()) {
             label.set_label(&entry.name);
+            if entry.is_dir {
+                label.add_css_class("folder-name");
+            } else {
+                label.remove_css_class("folder-name");
+            }
         }
         if let Some(tagdot) = row.last_child().and_then(|c| c.downcast::<gtk::Box>().ok()) {
             if tagdot.has_css_class("color-dot") {
@@ -414,19 +416,29 @@ fn name_factory(app: &Rc<App>, tab_id: u64) -> gtk::SignalListItemFactory {
     factory
 }
 
-fn text_factory<F>(app: &Rc<App>, _tab_id: u64, render: F) -> gtk::SignalListItemFactory
+fn text_factory<F>(
+    app: &Rc<App>,
+    _tab_id: u64,
+    align: gtk::Align,
+    render: F,
+) -> gtk::SignalListItemFactory
 where
     F: Fn(&App, &Entry) -> String + 'static,
 {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
+    factory.connect_setup(move |_, item| {
         let Some(list_item) = item.downcast_ref::<gtk::ListItem>() else { return };
         let label = gtk::Label::new(None);
         label.add_css_class("cell-meta");
+        if align == gtk::Align::End {
+            label.add_css_class("cell-num");
+        }
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.set_halign(gtk::Align::Start);
-        label.set_margin_start(6);
-        label.set_margin_end(4);
+        label.set_hexpand(true);
+        label.set_halign(align);
+        label.set_xalign(if align == gtk::Align::End { 1.0 } else { 0.0 });
+        label.set_margin_start(10);
+        label.set_margin_end(8);
         list_item.set_child(Some(&label));
     });
     let render = Rc::new(render);
@@ -443,10 +455,12 @@ where
         drop(obj);
         let text = render(&app, &entry);
         if let Some(label) = list_item.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
-            label.set_label(&text);
             if text.is_empty() {
                 label.set_label("—");
                 label.add_css_class("cell-muted");
+            } else {
+                label.set_label(&text);
+                label.remove_css_class("cell-muted");
             }
         }
         if let Some(child) = list_item.child() {

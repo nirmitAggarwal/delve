@@ -521,7 +521,7 @@ impl Sidebar {
                         row.set_tooltip_text(Some(&format!(
                             "{}\n{} free of {}",
                             path.display(),
-                            crate::fs::human_size(space.free),
+                            crate::fs::human_size(space.available),
                             crate::fs::human_size(space.total)
                         )));
                     }

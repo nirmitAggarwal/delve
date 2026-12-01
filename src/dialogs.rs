@@ -5,7 +5,7 @@ use crate::app::App;
 use crate::fs::{self, Entry, SortField};
 use crate::settings::{
     ConflictPolicy, CwdRule, Density, LaunchMode, RunCommand, RunMode, RunScope, RunStep, Settings,
-    ViewKind,
+    ViewKind, ICON_SIZE_MAX, ICON_SIZE_MIN, ICON_SIZE_STEP,
 };
 use gtk4 as gtk;
 use gtk4::gio;
@@ -778,8 +778,11 @@ fn disk_usage(path: &std::path::Path) -> Option<(u64, u64)> {
     }
     let block = st.f_frsize as u64;
     let total = (st.f_blocks as u64).saturating_mul(block);
-    let free = (st.f_bavail as u64).saturating_mul(block);
-    Some((total.saturating_sub(free), free))
+    // Used is total minus all free blocks; availability excludes the root
+    // reserve, so it is reported separately (see `paths::disk_space`).
+    let free = (st.f_bfree as u64).saturating_mul(block);
+    let available = (st.f_bavail as u64).saturating_mul(block);
+    Some((total.saturating_sub(free), available))
 }
 
 // ---------------------------------------------------------------------------
@@ -2199,17 +2202,92 @@ const SECTIONS: &[(&str, &str)] = &[
     ("advanced", "Advanced"),
 ];
 
+/// Icon shown next to each settings section. Unknown names simply render
+/// blank, so adding a section never breaks the window.
+fn section_icon(id: &str) -> &'static str {
+    match id {
+        "appearance" => "preferences-desktop-appearance-symbolic",
+        "icons" => "view-grid-symbolic",
+        "layout" => "sidebar-show-symbolic",
+        "files" => "folder-symbolic",
+        "thumbnails" => "image-x-generic-symbolic",
+        "tags" => "color-select-symbolic",
+        "terminal" => "utilities-terminal-symbolic",
+        "commands" => "system-run-symbolic",
+        "keyboard" => "preferences-desktop-keyboard-symbolic",
+        "transfers" => "document-send-symbolic",
+        "advanced" => "applications-system-symbolic",
+        _ => "preferences-other-symbolic",
+    }
+}
+
 pub fn settings_window(app: &Rc<App>, section: Option<&str>) {
-    let window = dialog_window(app, "Delve settings", 820, 620);
+    let window = dialog_window(app, "Delve settings", 1020, 720);
+    window.add_css_class("delve-settings");
+    // Keep the rail and the page gutter usable on small screens.
+    window.set_size_request(760, 520);
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    root.add_css_class("settings-shell");
+
+    // --- navigation rail ---------------------------------------------------
+    let rail = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    rail.add_css_class("settings-rail");
+    rail.set_size_request(242, -1);
+    let brand = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    brand.add_css_class("settings-brand");
+    let brand_title = gtk::Label::new(None);
+    brand_title.set_markup("<span weight='800' size='x-large'>Settings</span>");
+    brand_title.set_xalign(0.0);
+    brand.append(&brand_title);
+    let brand_sub = gtk::Label::new(Some(&format!("Delve {} · applies live", env!("CARGO_PKG_VERSION"))));
+    brand_sub.add_css_class("tiny");
+    brand_sub.add_css_class("dim");
+    brand_sub.set_xalign(0.0);
+    brand.append(&brand_sub);
+    rail.append(&brand);
+
     let nav = gtk::ListBox::new();
-    nav.set_size_request(190, -1);
-    nav.add_css_class("delve-sidebar");
+    nav.add_css_class("settings-nav");
     nav.set_selection_mode(gtk::SelectionMode::Single);
+    for (id, label) in SECTIONS {
+        let row = gtk::ListBoxRow::new();
+        row.set_widget_name(id);
+        row.add_css_class("settings-nav-row");
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let icon = gtk::Image::from_icon_name(section_icon(id));
+        icon.set_pixel_size(16);
+        icon.add_css_class("settings-nav-icon");
+        body.append(&icon);
+        let text = gtk::Label::new(Some(label));
+        text.set_xalign(0.0);
+        text.set_hexpand(true);
+        body.append(&text);
+        row.set_child(Some(&body));
+        nav.append(&row);
+    }
+    let nav_scroller = gtk::ScrolledWindow::builder()
+        .child(&nav)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    nav_scroller.add_css_class("settings-nav-scroller");
+    rail.append(&nav_scroller);
+
+    let rail_footer = gtk::Label::new(Some("Ctrl+Shift++ / − changes icon size in the file view."));
+    rail_footer.add_css_class("tiny");
+    rail_footer.add_css_class("dim");
+    rail_footer.set_wrap(true);
+    rail_footer.set_xalign(0.0);
+    rail_footer.add_css_class("settings-rail-footer");
+    rail.append(&rail_footer);
+    root.append(&rail);
+
+    // --- pages -------------------------------------------------------------
     let stack = gtk::Stack::new();
     stack.set_hexpand(true);
-    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    stack.set_transition_duration(80);
+    stack.set_vexpand(true);
+    stack.add_css_class("settings-stack");
+    stack.set_transition_type(gtk::StackTransitionType::None);
     let pages: Vec<(String, gtk::Widget)> = vec![
         ("appearance".into(), appearance_page(app, &window)),
         ("icons".into(), icons_page(app, &window)),
@@ -2223,17 +2301,6 @@ pub fn settings_window(app: &Rc<App>, section: Option<&str>) {
         ("transfers".into(), transfers_page(app)),
         ("advanced".into(), advanced_page(app, &window)),
     ];
-    for (id, label) in SECTIONS {
-        let row = gtk::ListBoxRow::new();
-        let text = gtk::Label::new(Some(label));
-        text.set_xalign(0.0);
-        text.set_margin_top(8);
-        text.set_margin_bottom(8);
-        text.set_margin_start(12);
-        row.set_child(Some(&text));
-        row.set_widget_name(id);
-        nav.append(&row);
-    }
     let mut active_index = 0;
     for (i, (id, page)) in pages.into_iter().enumerate() {
         stack.add_named(&page, Some(&id));
@@ -2252,34 +2319,28 @@ pub fn settings_window(app: &Rc<App>, section: Option<&str>) {
     if let Some(row) = nav.row_at_index(active_index as i32) {
         nav.select_row(Some(&row));
     }
-    let nav_scroller = gtk::ScrolledWindow::builder()
-        .child(&nav)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .build();
-    nav_scroller.set_size_request(190, -1);
-    root.append(&nav_scroller);
+
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.add_css_class("settings-content");
     content.set_hexpand(true);
-    stack.set_vexpand(true);
     content.append(&stack);
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.set_margin_top(8);
-    footer.set_margin_bottom(10);
-    footer.set_margin_start(16);
-    footer.set_margin_end(16);
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    footer.add_css_class("settings-footer");
     let hint = gtk::Label::new(Some(
-        "Settings are stored under the XDG config directory and apply immediately.",
+        "Changes are saved under the XDG config directory and apply immediately.",
     ));
     hint.add_css_class("tiny");
     hint.add_css_class("dim");
     hint.set_hexpand(true);
     hint.set_xalign(0.0);
     footer.append(&hint);
-    let close = gtk::Button::with_label("Close");
+    let close = gtk::Button::with_label("Done");
     close.add_css_class("suggested");
+    close.add_css_class("settings-done");
     footer.append(&close);
     content.append(&footer);
     root.append(&content);
+
     window.set_child(Some(&root));
     {
         let window = window.clone();
@@ -2289,18 +2350,41 @@ pub fn settings_window(app: &Rc<App>, section: Option<&str>) {
 }
 
 fn page_container(title: &str, subtitle: &str) -> (gtk::ScrolledWindow, gtk::Box) {
-    let inner = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    inner.set_margin_top(18);
-    inner.set_margin_bottom(18);
-    inner.set_margin_start(20);
-    inner.set_margin_end(20);
-    inner.append(&header(title, subtitle));
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page.add_css_class("settings-page");
+    page.set_margin_top(30);
+    page.set_margin_bottom(28);
+    page.set_margin_start(32);
+    page.set_margin_end(32);
+    page.set_hexpand(true);
+
+    let hero = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    hero.add_css_class("settings-hero");
+    let t = gtk::Label::new(Some(title));
+    t.add_css_class("settings-page-title");
+    t.set_xalign(0.0);
+    hero.append(&t);
+    if !subtitle.is_empty() {
+        let s = gtk::Label::new(Some(subtitle));
+        s.add_css_class("settings-page-subtitle");
+        s.set_xalign(0.0);
+        s.set_wrap(true);
+        hero.append(&s);
+    }
+    page.append(&hero);
+
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 7);
+    body.add_css_class("settings-body");
+    body.set_margin_top(20);
+    page.append(&body);
+
     let scroller = gtk::ScrolledWindow::builder()
-        .child(&inner)
+        .child(&page)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
-    (scroller, inner)
+    scroller.add_css_class("settings-scroller");
+    (scroller, body)
 }
 
 fn switch_row(label: &str, description: &str, value: bool, on_toggle: impl Fn(bool) + 'static) -> gtk::Box {
@@ -2331,24 +2415,103 @@ fn save(app: &App) {
     app.settings.borrow().save();
 }
 
+fn apply_fonts(app: &App) {
+    let settings = app.settings.borrow().clone();
+    app.theme.apply_overrides(&settings);
+}
+
+/// A font chooser plus a reset. The family is stored separately from the point
+/// size so the theme's family fallback still works when the family is empty.
+fn font_controls(app: &Rc<App>, mono: bool) -> gtk::Box {
+    let settings = app.settings.borrow().clone();
+    let family = if mono { settings.mono_font.clone() } else { settings.ui_font.clone() };
+    let points = if mono { 0.0 } else { settings.ui_font_size };
+    let dialog = gtk::FontDialog::new();
+    dialog.set_title(if mono { "Choose a monospace font" } else { "Choose the interface font" });
+    let button = gtk::FontDialogButton::new(Some(dialog.clone()));
+    button.add_css_class("font-choice");
+    button.set_tooltip_text(Some("Pick a font family and size"));
+    if !family.is_empty() {
+        let desc = gtk::pango::FontDescription::from_string(&format!(
+            "{} {}",
+            family,
+            if points > 0.0 { points } else { 10.5 }
+        ));
+        button.set_font_desc(&desc);
+    }
+    let reset = gtk::Button::with_label("Reset");
+    reset.set_tooltip_text(Some("Return to the theme font"));
+    {
+        let weak = Rc::downgrade(app);
+        reset.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            {
+                let mut s = app.settings.borrow_mut();
+                if mono {
+                    s.mono_font.clear();
+                } else {
+                    s.ui_font.clear();
+                    s.ui_font_size = 0.0;
+                }
+                s.save();
+            }
+            apply_fonts(&app);
+        });
+    }
+    {
+        let weak = Rc::downgrade(app);
+        button.connect_notify_local(Some("font-desc"), move |button, _| {
+            let Some(app) = weak.upgrade() else { return };
+            let Some(desc) = button.font_desc() else { return };
+            let family = desc.family().map(|f| f.to_string()).unwrap_or_default();
+            if family.is_empty() {
+                return;
+            }
+            let points = desc.size() as f64 / gtk::pango::SCALE as f64;
+            {
+                let mut s = app.settings.borrow_mut();
+                if mono {
+                    s.mono_font = family;
+                } else {
+                    s.ui_font = family;
+                    if points > 0.0 {
+                        s.ui_font_size = points;
+                    }
+                }
+                s.save();
+            }
+            apply_fonts(&app);
+        });
+    }
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    controls.append(&button);
+    controls.append(&reset);
+    controls
+}
+
 fn appearance_page(app: &Rc<App>, window: &gtk::Window) -> gtk::Widget {
     let (scroller, inner) = page_container(
         "Appearance",
         "Delve owns its design tokens. Colours, radii and fonts come from theme files under the XDG config directory.",
     );
-    // Theme chooser
-    let mut ids: Vec<String> = crate::theme::BUILTIN_THEMES
-        .iter()
-        .map(|(id, _, _)| format!("builtin:{id}"))
-        .collect();
+    // Theme chooser. System is first so following the desktop is the obvious
+    // choice; it switches live when the desktop flips light/dark.
+    let mut ids: Vec<String> = vec![crate::theme::SYSTEM_THEME.to_string()];
+    ids.extend(
+        crate::theme::BUILTIN_THEMES
+            .iter()
+            .map(|(id, _, _)| format!("builtin:{id}")),
+    );
     let custom = crate::theme::list_custom_themes();
     for name in &custom {
         ids.push(format!("custom:{name}"));
     }
-    let mut labels: Vec<String> = crate::theme::BUILTIN_THEMES
-        .iter()
-        .map(|(_, name, _)| (*name).to_string())
-        .collect();
+    let mut labels: Vec<String> = vec!["System (follow desktop)".to_string()];
+    labels.extend(
+        crate::theme::BUILTIN_THEMES
+            .iter()
+            .map(|(_, name, _)| (*name).to_string()),
+    );
     for name in &custom {
         labels.push(format!("{name} (custom)"));
     }
@@ -2356,7 +2519,7 @@ fn appearance_page(app: &Rc<App>, window: &gtk::Window) -> gtk::Widget {
     let selected = ids.iter().position(|id| id == &current_theme).unwrap_or(0);
     let theme_row = combo_row(
         "Theme",
-        "Applies live without restarting or losing your tabs.",
+        "Applies live. System follows the desktop and switches as soon as its light or dark preference changes.",
         &labels.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
         selected,
         {
@@ -2364,7 +2527,10 @@ fn appearance_page(app: &Rc<App>, window: &gtk::Window) -> gtk::Widget {
             let ids = ids.clone();
             move |index| {
                 if let Some(app) = weak.upgrade() {
-                    let id = ids.get(index).cloned().unwrap_or_else(|| "builtin:dark".into());
+                    let id = ids
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_else(|| crate::theme::SYSTEM_THEME.to_string());
                     app.settings.borrow_mut().theme = id;
                     save(&app);
                     app.reload_theme();
@@ -2389,7 +2555,7 @@ fn appearance_page(app: &Rc<App>, window: &gtk::Window) -> gtk::Widget {
             }
         },
     ));
-    inner.append(&section_label("DENSITY AND TYPE"));
+    inner.append(&section_label("DENSITY"));
     let density = app.settings.borrow().density;
     inner.append(&combo_row(
         "Density",
@@ -2407,36 +2573,40 @@ fn appearance_page(app: &Rc<App>, window: &gtk::Window) -> gtk::Widget {
             }
         },
     ));
-    let font_entry = gtk::Entry::new();
-    font_entry.set_text(&app.settings.borrow().ui_font);
-    font_entry.set_placeholder_text(Some("Theme default"));
+    inner.append(&section_label("TYPOGRAPHY"));
+    inner.append(&row(
+        "Interface font",
+        "Family and size used across the window. Reset returns to the theme font.",
+        &font_controls(app, false),
+    ));
+    let font_size = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 22.0, 0.5);
+    font_size.set_digits(1);
+    font_size.set_draw_value(true);
+    font_size.set_value_pos(gtk::PositionType::Right);
+    font_size.set_size_request(220, -1);
+    font_size.set_value(app.settings.borrow().ui_font_size);
+    font_size.set_tooltip_text(Some("0 keeps the theme's base size"));
     {
         let weak = Rc::downgrade(app);
-        font_entry.connect_changed(move |e| {
+        font_size.connect_value_changed(move |scale| {
             if let Some(app) = weak.upgrade() {
-                app.settings.borrow_mut().ui_font = e.text().to_string();
+                let value = scale.value();
+                app.settings.borrow_mut().ui_font_size = if value < 7.0 { 0.0 } else { value };
                 save(&app);
-                let settings = app.settings.borrow().clone();
-                app.theme.apply_overrides(&settings);
+                apply_fonts(&app);
             }
         });
     }
-    inner.append(&row("UI font", "Leave empty to use the theme font.", &font_entry));
-    let mono_entry = gtk::Entry::new();
-    mono_entry.set_text(&app.settings.borrow().mono_font);
-    mono_entry.set_placeholder_text(Some("monospace"));
-    {
-        let weak = Rc::downgrade(app);
-        mono_entry.connect_changed(move |e| {
-            if let Some(app) = weak.upgrade() {
-                app.settings.borrow_mut().mono_font = e.text().to_string();
-                save(&app);
-                let settings = app.settings.borrow().clone();
-                app.theme.apply_overrides(&settings);
-            }
-        });
-    }
-    inner.append(&row("Monospace font", "Used for previews and paths.", &mono_entry));
+    inner.append(&row(
+        "Interface font size",
+        "0 uses the theme's base size. Applies to every Delve window immediately.",
+        &font_size,
+    ));
+    inner.append(&row(
+        "Monospace font",
+        "Used for previews, paths and the command panel.",
+        &font_controls(app, true),
+    ));
     inner.append(&section_label("WINDOW"));
     let opacity = gtk::Scale::with_range(gtk::Orientation::Horizontal, 35.0, 100.0, 1.0);
     opacity.set_digits(0);
@@ -2614,7 +2784,8 @@ fn appearance_page(app: &Rc<App>, window: &gtk::Window) -> gtk::Widget {
         status.add_css_class("danger");
     } else {
         status.set_text(&format!(
-            "Active theme: {}\nThemes folder: {}",
+            "Selected: {} · applied: {}\nThemes folder: {}",
+            app.settings.borrow().theme,
             app.theme.current.borrow().id,
             crate::paths::themes_dir().display()
         ));
@@ -3097,29 +3268,93 @@ fn icons_page(app: &Rc<App>, window: &gtk::Window) -> gtk::Widget {
         },
     );
     inner.append(&theme_row);
-    let size = gtk::Scale::with_range(gtk::Orientation::Horizontal, 32.0, 128.0, 4.0);
+    let auto = app.settings.borrow().icon_size_auto;
+    let size_box = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    let size_line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let size = gtk::Scale::with_range(
+        gtk::Orientation::Horizontal,
+        ICON_SIZE_MIN as f64,
+        ICON_SIZE_MAX as f64,
+        ICON_SIZE_STEP as f64,
+    );
+    size.set_draw_value(false);
+    size.set_size_request(230, -1);
     size.set_value(app.settings.borrow().icon_size as f64);
-    size.set_size_request(200, -1);
+    size.set_sensitive(!auto);
+    size.set_tooltip_text(Some(&format!(
+        "{}–{} px · Ctrl+Shift++ / Ctrl+Shift+−",
+        ICON_SIZE_MIN, ICON_SIZE_MAX
+    )));
+    let badge = gtk::Label::new(Some(&if auto {
+        format!("auto · {} px", app.effective_icon_size())
+    } else {
+        format!("{} px", app.settings.borrow().icon_size)
+    }));
+    badge.add_css_class("range-value");
+    size_line.append(&size);
+    size_line.append(&badge);
+    size_box.append(&size_line);
+    let marks = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let min_label = gtk::Label::new(Some(&format!("{} px", ICON_SIZE_MIN)));
+    min_label.add_css_class("tiny");
+    min_label.add_css_class("dim");
+    min_label.set_xalign(0.0);
+    let max_label = gtk::Label::new(Some(&format!("{} px", ICON_SIZE_MAX)));
+    max_label.add_css_class("tiny");
+    max_label.add_css_class("dim");
+    max_label.set_xalign(1.0);
+    max_label.set_hexpand(true);
+    marks.append(&min_label);
+    marks.append(&max_label);
+    size_box.append(&marks);
     {
         let weak = Rc::downgrade(app);
+        let badge = badge.clone();
         size.connect_value_changed(move |s| {
             if let Some(app) = weak.upgrade() {
-                app.settings.borrow_mut().icon_size = s.value() as i32;
+                let value = (s.value() as i32).clamp(ICON_SIZE_MIN, ICON_SIZE_MAX);
+                app.settings.borrow_mut().icon_size = value;
+                badge.set_text(&format!("{value} px"));
                 save(&app);
                 let weak = weak.clone();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                glib::timeout_add_local_once(std::time::Duration::from_millis(140), move || {
                     if let Some(app) = weak.upgrade() {
-                        if let Some(tab) = app.active_tab() {
-                            if tab.state.borrow().view == ViewKind::Icon {
-                                app.sync_views(tab.id);
-                            }
-                        }
+                        app.apply_icon_size();
                     }
                 });
             }
         });
     }
-    inner.append(&row("Icon size", "Affects the icon view grid.", &size));
+    inner.append(&row(
+        "Icon size",
+        "Bounds are enforced for the slider, the shortcuts and saved settings.",
+        &size_box,
+    ));
+    {
+        let weak = Rc::downgrade(app);
+        let size = size.clone();
+        let badge = badge.clone();
+        inner.append(&switch_row(
+            "Adaptive icon size",
+            "Scale the grid with the width of the file view instead of a fixed size.",
+            auto,
+            move |on| {
+                if let Some(app) = weak.upgrade() {
+                    app.settings.borrow_mut().icon_size_auto = on;
+                    save(&app);
+                    size.set_sensitive(!on);
+                    if on {
+                        badge.set_text(&format!("auto · {} px", app.effective_icon_size()));
+                    } else {
+                        badge.set_text(&format!("{} px", app.settings.borrow().icon_size));
+                        size.set_value(app.settings.borrow().icon_size as f64);
+                    }
+                    app.ui().last_icon_size.set(app.effective_icon_size());
+                    app.apply_icon_size();
+                }
+            },
+        ));
+    }
     inner.append(&switch_row(
         "Tag colour dots",
         "Show a small colour dot for tagged items in icon and list views.",
@@ -3483,6 +3718,11 @@ fn thumbnails_page(app: &Rc<App>) -> gtk::Widget {
                 if let Some(app) = weak.upgrade() {
                     app.settings.borrow_mut().thumbnail_size = options[index.min(4)];
                     save(&app);
+                    // Previews are bucketed by resolution; repaint so the new
+                    // size takes effect immediately.
+                    if let Some(tab) = app.active_tab() {
+                        app.sync_views(tab.id);
+                    }
                 }
             }
         },
@@ -3523,6 +3763,13 @@ fn thumbnails_page(app: &Rc<App>) -> gtk::Widget {
         clear.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 let removed = crate::thumbnails::clear_cache();
+                // Drop the in-memory maps too, otherwise the deleted files
+                // would keep being painted until the next restart.
+                app.thumbs.borrow_mut().clear();
+                app.thumb_textures.borrow_mut().clear();
+                if let Some(tab) = app.active_tab() {
+                    app.sync_views(tab.id);
+                }
                 app.notify(&format!("Removed {removed} cached thumbnail(s)"), false);
             }
         });

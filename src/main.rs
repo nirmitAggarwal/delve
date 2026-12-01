@@ -15,6 +15,7 @@ mod model;
 mod nav_impl;
 mod ops;
 mod paths;
+mod preview;
 mod runner;
 mod settings;
 mod shortcuts;

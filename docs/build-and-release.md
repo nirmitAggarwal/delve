@@ -208,6 +208,39 @@ Build for the target architecture on that architecture, or set `ARCH` only when
 the artifact genuinely matches it. Cross-compilation is not configured. The
 tarball name must not claim an architecture the binary was not built for.
 
+## Native packages
+
+The release tarball is the only input native packaging needs. Build every
+package the host can produce from it with one command:
+
+```sh
+./scripts/release.sh
+```
+
+That runs `package-release.sh` and then `package-native.sh`, writing the
+following into `dist/`:
+
+```text
+delve-1.0.1-linux-x86_64.tar.gz
+delve_1.0.1_amd64.deb
+delve-1.0.1-1.x86_64.rpm
+delve-1.0.1-1-x86_64.pkg.tar.zst
+SHA256SUMS
+```
+
+`package-native.sh` reads the version from `Cargo.toml`, maps the host
+architecture to Debian/RPM names, and assembles each package from the tarball
+layout (`usr/bin`, `usr/share/applications`, `usr/share/metainfo`,
+`usr/share/icons`, `usr/share/doc`, `usr/share/licenses`). It does not compile
+anything, so it works on a machine with only the packaging tool installed.
+Missing tools are reported as warnings and that format is skipped; the script
+still succeeds for the formats it could build. If the tarball is absent it is
+built automatically first, and `TARBALL=/path/to/archive.tar.gz` overrides the
+input.
+
+Run a package build on the architecture it targets. Do not rename a package to
+claim a different architecture than the binary it contains.
+
 ## Release checklist
 
 Run these in order. A release is not ready until every item passes or a written
@@ -307,7 +340,7 @@ Do not test destructive operations on real data. Use a scratch directory.
 ### 7. Package and checksum
 
 ```sh
-./scripts/package-release.sh
+./scripts/release.sh
 cd dist
 sha256sum -c SHA256SUMS
 ```

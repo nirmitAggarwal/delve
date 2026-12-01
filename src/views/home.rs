@@ -321,7 +321,7 @@ impl HomeView {
         detail.append(&bar);
         let free = gtk::Label::new(Some(&format!(
             "{} free · {}",
-            bytes(space.free),
+            bytes(space.available),
             paths::home().display()
         )));
         free.add_css_class("dim");
@@ -550,7 +550,7 @@ fn volume_row(app: &Rc<App>, volume: &crate::volumes::VolumeInfo) -> gtk::Box {
             let detail = match space {
                 Some(space) if space.total > 0 => format!(
                     "{} free of {}",
-                    bytes(space.free),
+                    bytes(space.available),
                     bytes(space.total)
                 ),
                 _ => path.display().to_string(),

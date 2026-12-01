@@ -79,7 +79,14 @@ if [[ -x "$SCRIPT_DIR/delve" && -d "$SCRIPT_DIR/share/icons" ]]; then
   DOCS="$SCRIPT_DIR/docs"
 elif [[ -f "$SCRIPT_DIR/../Cargo.toml" ]]; then
   ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
   BINARY="${DELVE_BINARY:-$ROOT/target/release/delve}"
+
+  if [[ -z "${DELVE_BINARY:-}" ]]; then
+    echo "Building Delve..."
+    cargo build --manifest-path "$ROOT/Cargo.toml" --release --locked
+  fi
+
   ICONS="$ROOT/assets/icons"
   DESKTOP="$ROOT/packaging/$APP_ID.desktop"
   METAINFO="$ROOT/packaging/$APP_ID.metainfo.xml"

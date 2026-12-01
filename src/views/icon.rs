@@ -1,60 +1,67 @@
-//! Icon view: a responsive, keyboard-navigable grid with thumbnails and
-//! rubber-band selection.
+//! Icon view: a virtualised, responsive grid with thumbnails.
+//!
+//! The grid is a `GtkGridView` over a `ListStore`, so only the cells near the
+//! viewport exist: a folder with thousands of entries builds a few dozen
+//! widgets instead of one per file. Selection, keyboard navigation, activation
+//! and rubber-band selection come from GTK's list framework; the custom
+//! gestures here add context menus, blank-space clearing, drag-out and drop
+//! targets.
+//!
+//! Because GTK recycles those cells, nothing caches a path-to-cell mapping.
+//! The instantiated cells already carry their entry path in a tooltip, so a
+//! preview update simply looks there — at most a few dozen widgets to walk.
 
 use super::{entry_icon, format_size};
 use crate::app::App;
 use crate::fs::Entry;
-use crate::model::TabState;
 use gtk4 as gtk;
-use gtk4::glib;
 use gtk4::gdk;
+use gtk4::gio;
+use gtk4::glib;
+use gtk4::glib::variant::ToVariant;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub struct IconView {
     pub scroller: gtk::ScrolledWindow,
-    pub flow: gtk::FlowBox,
+    pub list: gtk::GridView,
     pub overlay: gtk::Overlay,
     pub empty: gtk::Box,
     empty_label: gtk::Label,
+    store: gio::ListStore,
+    selection: gtk::MultiSelection,
     entries: Rc<RefCell<Vec<Entry>>>,
-    /// Fixed-size holders that swap their icon for a thumbnail picture.
-    images: Rc<RefCell<HashMap<PathBuf, glib::WeakRef<gtk::Widget>>>>,
+    /// Path → position for the current listing, so a cell's tooltip can be
+    /// turned back into an index without scanning the entries.
+    index_of: Rc<RefCell<HashMap<PathBuf, usize>>>,
     syncing: Rc<Cell<bool>>,
 }
 
 impl IconView {
     pub fn new(app: &Rc<App>, tab_id: u64) -> IconView {
-        let flow = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::Multiple)
-            .activate_on_single_click(false)
-            .homogeneous(true)
-            .column_spacing(2)
-            .row_spacing(2)
-            .margin_top(12)
-            .margin_bottom(18)
-            .margin_start(12)
-            .margin_end(12)
-            .valign(gtk::Align::Start)
-            .halign(gtk::Align::Fill)
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let selection = gtk::MultiSelection::new(Some(store.clone()));
+        let list = gtk::GridView::builder()
+            .model(&selection)
+            .single_click_activate(false)
+            .min_columns(1)
+            .max_columns(32)
             .build();
-        flow.add_css_class("delve-flowbox");
+        list.add_css_class("delve-icon-grid");
+        // GTK's rubber band understands the same Ctrl/Shift combinations the
+        // old flow box did, and it autoscrolls while dragging.
+        list.set_enable_rubberband(true);
 
         let scroller = gtk::ScrolledWindow::builder()
-            .child(&flow)
+            .child(&list)
             .vexpand(true)
             .hexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         scroller.add_css_class("delve-canvas");
-
-        let rubber_area = gtk::DrawingArea::new();
-        rubber_area.set_hexpand(true);
-        rubber_area.set_vexpand(true);
-        rubber_area.set_can_target(false);
 
         let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
         // The placeholder is decoration only: clicks must fall through to the
@@ -76,32 +83,29 @@ impl IconView {
         let empty_label_for_state = empty_label.clone();
 
         let overlay = gtk::Overlay::builder().child(&scroller).build();
-        overlay.add_overlay(&rubber_area);
         overlay.add_overlay(&empty);
 
         let entries: Rc<RefCell<Vec<Entry>>> = Rc::new(RefCell::new(Vec::new()));
-        let images: Rc<RefCell<HashMap<PathBuf, glib::WeakRef<gtk::Widget>>>> =
+        let index_of: Rc<RefCell<HashMap<PathBuf, usize>>> =
             Rc::new(RefCell::new(HashMap::new()));
         let syncing = Rc::new(Cell::new(false));
+
+        list.set_factory(Some(&icon_factory(app, tab_id)));
 
         // --- Selection sync -------------------------------------------------
         {
             let paths_entries = entries.clone();
             let strong = Rc::downgrade(app);
             let syncing = syncing.clone();
-            let flow_ref = flow.clone();
-            flow.connect_selected_children_changed(move |flow| {
+            selection.connect_selection_changed(move |model, _, _| {
                 if syncing.get() {
                     return;
                 }
                 let mut selected = Vec::new();
                 let list = paths_entries.borrow();
-                for child in flow.selected_children() {
-                    let idx = child.index();
-                    if idx >= 0 {
-                        if let Some(entry) = list.get(idx as usize) {
-                            selected.push(entry.path.clone());
-                        }
+                for idx in super::bitset_indices(&model.selection()) {
+                    if let Some(entry) = list.get(idx as usize) {
+                        selected.push(entry.path.clone());
                     }
                 }
                 drop(list);
@@ -111,11 +115,7 @@ impl IconView {
                     app.set_selection(tab_id, selected, anchor);
                     // Nested main-loop calls must not re-enter the handler.
                     let syncing = syncing.clone();
-                    let flow = flow_ref.clone();
-                    glib::idle_add_local_once(move || {
-                        let _ = &flow;
-                        syncing.set(false);
-                    });
+                    glib::idle_add_local_once(move || syncing.set(false));
                 }
             });
         }
@@ -124,40 +124,32 @@ impl IconView {
         {
             let paths_entries = entries.clone();
             let strong = Rc::downgrade(app);
-            flow.connect_child_activated(move |_, child| {
-                let idx = child.index();
-                let list = paths_entries.borrow();
-                if let Some(entry) = list.get(idx.max(0) as usize) {
-                    let entry = entry.clone();
-                    drop(list);
-                    if let Some(app) = strong.upgrade() {
-                        app.open_entry(tab_id, &entry);
-                    }
+            list.connect_activate(move |_, position| {
+                // Copy the entry out first: opening a folder re-enters the UI
+                // and replaces the model.
+                let entry = paths_entries.borrow().get(position as usize).cloned();
+                let Some(entry) = entry else { return };
+                if let Some(app) = strong.upgrade() {
+                    app.open_entry(tab_id, &entry);
                 }
             });
         }
 
         // --- Context menus --------------------------------------------------
-        // The gesture lives on the scroller rather than the grid: a GtkFlowBox
+        // The gesture lives on the scroller rather than the grid: a GtkGridView
         // is only as tall as its rows, so right-clicking the canvas below the
         // last row never reached a gesture attached to the grid itself.
         {
             let gesture = gtk::GestureClick::new();
             gesture.set_button(3);
-            let flow_ref = flow.clone();
+            let list_ref = list.clone();
             let scroller_ref = scroller.clone();
-            let paths_entries = entries.clone();
             let strong = Rc::downgrade(app);
             gesture.connect_pressed(move |_, _, x, y| {
                 let Some(app) = strong.upgrade() else { return };
-                let idx = flow_point(&flow_ref, &scroller_ref, x, y)
-                    .and_then(|(fx, fy)| tile_index_at(&flow_ref, fx, fy));
-                let path = idx.and_then(|idx| {
-                    paths_entries
-                        .borrow()
-                        .get(idx.max(0) as usize)
-                        .map(|e| e.path.clone())
-                });
+                let path = list_point(&list_ref, &scroller_ref, x, y)
+                    .and_then(|(lx, ly)| list_ref.pick(lx, ly, gtk::PickFlags::DEFAULT))
+                    .and_then(|widget| tooltip_path(&widget));
                 if let Some(path) = &path {
                     if !app.tab_selection(tab_id).contains(path) {
                         app.set_selection(tab_id, vec![path.clone()], Some(path.clone()));
@@ -176,15 +168,20 @@ impl IconView {
         // --- Click on empty space clears the selection ----------------------
         {
             let strong = Rc::downgrade(app);
-            let flow_probe = flow.clone();
+            let list_probe = list.clone();
             let scroller_probe = scroller.clone();
             let gesture = gtk::GestureClick::new();
             gesture.set_button(1);
-            gesture.connect_released(move |_, _, x, y| {
+            gesture.connect_pressed(move |_, n_press, x, y| {
+                if n_press > 1 {
+                    return;
+                }
                 let Some(app) = strong.upgrade() else { return };
-                let hit = flow_point(&flow_probe, &scroller_probe, x, y)
-                    .and_then(|(fx, fy)| tile_index_at(&flow_probe, fx, fy));
-                if hit.is_none() {
+                let on_item = list_point(&list_probe, &scroller_probe, x, y)
+                    .and_then(|(lx, ly)| list_probe.pick(lx, ly, gtk::PickFlags::DEFAULT))
+                    .and_then(|widget| tooltip_path(&widget))
+                    .is_some();
+                if !on_item {
                     app.set_selection(tab_id, Vec::new(), None);
                 }
             });
@@ -195,20 +192,18 @@ impl IconView {
         {
             let source = gtk::DragSource::new();
             source.set_actions(gdk_actions());
-            let flow_ref = flow.clone();
-            let paths_entries = entries.clone();
+            let list_ref = list.clone();
             let strong = Rc::downgrade(app);
             source.connect_prepare(move |_, x, y| {
                 let app = strong.upgrade()?;
-                let mut paths: Vec<PathBuf> =
-                    app.tab_selection(tab_id).into_iter().collect();
-                if let Some(child) = flow_ref.child_at_pos(x as i32, y as i32) {
-                    let idx = child.index();
-                    if let Some(entry) = paths_entries.borrow().get(idx.max(0) as usize) {
-                        if !paths.contains(&entry.path) {
-                            paths = vec![entry.path.clone()];
-                            app.set_selection(tab_id, paths.clone(), Some(entry.path.clone()));
-                        }
+                let mut paths: Vec<PathBuf> = app.tab_selection(tab_id).into_iter().collect();
+                if let Some(path) = list_ref
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .and_then(|widget| tooltip_path(&widget))
+                {
+                    if !paths.contains(&path) {
+                        paths = vec![path.clone()];
+                        app.set_selection(tab_id, paths.clone(), Some(path));
                     }
                 }
                 if paths.is_empty() {
@@ -222,157 +217,38 @@ impl IconView {
                     app.end_drag();
                 }
             });
-            flow.add_controller(source);
-        }
-
-        // --- Rubber-band selection -----------------------------------------
-        // The gesture lives on the scroller so it also covers empty space below
-        // the last row; coordinates stay correct while the view is scrolled.
-        let drag_start: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
-        let rubber_rect: Rc<RefCell<Option<(f64, f64, f64, f64)>>> = Rc::new(RefCell::new(None));
-        {
-            let rect = rubber_rect.clone();
-            rubber_area.set_draw_func(move |_, cr, _, _| {
-                let Some((x, y, w, h)) = *rect.borrow() else { return };
-                if w < 2.0 || h < 2.0 {
-                    return;
-                }
-                cr.set_source_rgba(0.30, 0.55, 1.0, 0.14);
-                cr.rectangle(x, y, w, h);
-                let _ = cr.fill_preserve();
-                cr.set_source_rgba(0.36, 0.62, 1.0, 0.85);
-                cr.set_line_width(1.0);
-                let _ = cr.stroke();
-            });
-        }
-        {
-            let strong = Rc::downgrade(app);
-            let gesture = gtk::GestureDrag::new();
-            gesture.set_button(1);
-            gesture.set_propagation_phase(gtk::PropagationPhase::Bubble);
-            let flow_probe = flow.clone();
-            let scroller_probe = scroller.clone();
-            let start_begin = drag_start.clone();
-            let rect_begin = rubber_rect.clone();
-            let area_begin = rubber_area.clone();
-            gesture.connect_drag_begin(move |g, x, y| {
-                // Dragging an actual tile is drag and drop, not rubber-band
-                // selection; the padding around a tile still rubber-bands.
-                let hit = flow_point(&flow_probe, &scroller_probe, x, y)
-                    .and_then(|(fx, fy)| tile_index_at(&flow_probe, fx, fy));
-                if hit.is_some() {
-                    g.set_state(gtk::EventSequenceState::Denied);
-                    return;
-                }
-                start_begin.set(Some((x, y)));
-                rect_begin.replace(Some((x, y, 0.0, 0.0)));
-                area_begin.queue_draw();
-            });
-            let start2 = drag_start.clone();
-            let rect2 = rubber_rect.clone();
-            let area2 = rubber_area.clone();
-            gesture.connect_drag_update(move |_, dx, dy| {
-                let Some((sx, sy)) = start2.get() else { return };
-                let (x, y, w, h) = if dx < 0.0 && dy < 0.0 {
-                    (sx + dx, sy + dy, -dx, -dy)
-                } else if dx < 0.0 {
-                    (sx + dx, sy, -dx, dy)
-                } else if dy < 0.0 {
-                    (sx, sy + dy, dx, -dy)
-                } else {
-                    (sx, sy, dx, dy)
-                };
-                rect2.replace(Some((x, y, w, h)));
-                area2.queue_draw();
-            });
-            let start_end = drag_start.clone();
-            let rect_end = rubber_rect.clone();
-            let area_end = rubber_area.clone();
-            let entries_end = entries.clone();
-            let flow_end = flow.clone();
-            let scroller_end = scroller.clone();
-            gesture.connect_drag_end(move |g, _, _| {
-                let Some((x, y, w, h)) = rect_end.take() else {
-                    start_end.set(None);
-                    return;
-                };
-                start_end.set(None);
-                area_end.queue_draw();
-                if w < 4.0 || h < 4.0 {
-                    return;
-                }
-                let mut hits = Vec::new();
-                let mut child = flow_end.first_child();
-                while let Some(c) = child {
-                    if let Some(bounds) = c.compute_bounds(&scroller_end) {
-                        let ix = bounds.x() as f64;
-                        let iy = bounds.y() as f64;
-                        let iw = bounds.width() as f64;
-                        let ih = bounds.height() as f64;
-                        if ix < x + w && ix + iw > x && iy < y + h && iy + ih > y {
-                            if let Some(idx) = c.downcast_ref::<gtk::FlowBoxChild>().map(|f| f.index()) {
-                                if idx >= 0 {
-                                    if let Some(entry) = entries_end.borrow().get(idx as usize) {
-                                        hits.push(entry.path.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    child = c.next_sibling();
-                }
-                let modifiers = g
-                    .current_event()
-                    .map(|e| e.modifier_state())
-                    .unwrap_or(gdk::ModifierType::empty());
-                if let Some(app) = strong.upgrade() {
-                    let mut all: Vec<PathBuf> = if modifiers.contains(gdk::ModifierType::CONTROL_MASK)
-                        || modifiers.contains(gdk::ModifierType::SHIFT_MASK)
-                    {
-                        app.tab_selection(tab_id).into_iter().collect()
-                    } else {
-                        Vec::new()
-                    };
-                    for hit in hits {
-                        if !all.contains(&hit) {
-                            all.push(hit);
-                        }
-                    }
-                    app.set_selection(tab_id, all, None);
-                }
-            });
-            scroller.add_controller(gesture);
+            list.add_controller(source);
         }
 
         // Scrolling reveals new cells; queue their previews as they appear so
         // the visible screenful is never behind the rest of the folder.
         {
             let strong = Rc::downgrade(app);
-            let scroller_ref = scroller.clone();
-            let flow_ref = flow.clone();
+            let list_ref = list.clone();
             let entries_ref = entries.clone();
+            let index_ref = index_of.clone();
             let scheduled = Rc::new(Cell::new(false));
             let request_scan = {
                 let scheduled = scheduled.clone();
                 let strong = strong.clone();
-                let scroller = scroller_ref.clone();
-                let flow = flow_ref.clone();
+                let list = list_ref.clone();
                 let entries = entries_ref.clone();
+                let index_of = index_ref.clone();
                 Rc::new(move || {
                     if scheduled.replace(true) {
                         return;
                     }
                     let scheduled = scheduled.clone();
                     let strong = strong.clone();
-                    let scroller = scroller.clone();
-                    let flow = flow.clone();
+                    let list = list.clone();
                     let entries = entries.clone();
+                    let index_of = index_of.clone();
                     glib::timeout_add_local_once(
                         std::time::Duration::from_millis(60),
                         move || {
                             scheduled.set(false);
                             if let Some(app) = strong.upgrade() {
-                                queue_visible_thumbnails(&app, &scroller, &flow, &entries);
+                                queue_visible_thumbnails(&app, &list, &index_of, &entries);
                             }
                         },
                     );
@@ -393,66 +269,56 @@ impl IconView {
 
         IconView {
             scroller,
-            flow,
+            list,
             overlay,
             empty,
             empty_label: empty_label_for_state,
+            store,
+            selection,
             entries,
-            images,
+            index_of,
             syncing,
         }
     }
 
     /// Bring a path into view after a quick-select jump.
-    pub fn reveal(&self, path: &std::path::Path) {
-        let index = {
-            let entries = self.entries.borrow();
-            entries.iter().position(|e| e.path == path)
-        };
+    pub fn reveal(&self, path: &Path) {
+        let index = self.index_of.borrow().get(path).copied();
         let Some(index) = index else { return };
-        let mut child = self.flow.first_child();
-        let mut current = 0;
-        while let Some(c) = child {
-            if let Some(cell) = c.downcast_ref::<gtk::FlowBoxChild>() {
-                if cell.index() == index as i32 {
-                    self.flow.select_child(cell);
-                    // Focus scrolls the child into view, including below the
-                    // fold; the grid handles overscroll itself.
-                    cell.grab_focus();
-                    return;
-                }
-            }
-            child = c.next_sibling();
-            current += 1;
-            let _ = current;
-        }
+        // `scroll_to` is a 4.12 API; the built-in action exists since GTK 4.0.
+        let _ = self
+            .list
+            .activate_action("list.scroll-to-item", Some(&(index as u32).to_variant()));
+        self.syncing.set(true);
+        self.selection.select_item(index as u32, false);
+        self.syncing.set(false);
+        self.list.grab_focus();
     }
 
     /// Rebuild the grid from the tab's current state.
     pub fn sync(&self, app: &Rc<App>, tab_id: u64) {
-        let (entries, selection, icon_size) = {
+        let (entries, selection) = {
             let tabs = app.tabs.borrow();
             let Some(tab) = tabs.iter().find(|t| t.id == tab_id) else { return };
             let state = tab.state.borrow();
-            let visible = state.visible_entries();
-            (visible, state.selection.clone(), app.settings.borrow().icon_size)
+            (state.visible_entries(), state.selection.clone())
         };
-        self.syncing.set(true);
         self.entries.replace(entries.clone());
-        self.images.borrow_mut().clear();
+        self.index_of.replace(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| (entry.path.clone(), index))
+                .collect(),
+        );
 
-        let mut child = self.flow.first_child();
-        while let Some(c) = child {
-            let next = c.next_sibling();
-            self.flow.remove(&c);
-            child = next;
-        }
-
-        let show_tags = app.settings.borrow().show_tag_dots;
-        for entry in &entries {
-            let cell = self.build_cell(app, tab_id, entry, icon_size, show_tags);
-            self.flow.append(&cell);
-        }
+        let items: Vec<glib::BoxedAnyObject> = entries
+            .iter()
+            .map(|entry| glib::BoxedAnyObject::new(entry.clone()))
+            .collect();
+        self.syncing.set(true);
+        self.store.splice(0, self.store.n_items(), &items);
+        self.syncing.set(false);
 
         let no_entries = entries.is_empty();
         self.empty.set_visible(no_entries);
@@ -473,205 +339,99 @@ impl IconView {
         }
 
         // Apply selection state.
-        let mut child = self.flow.first_child();
-        while let Some(c) = child {
-            let next = c.next_sibling();
-            if let Some(c) = c.downcast_ref::<gtk::FlowBoxChild>() {
-                let idx = c.index();
-                let selected = idx >= 0
-                    && entries
-                        .get(idx as usize)
-                        .map(|e| selection.contains(&e.path))
-                        .unwrap_or(false);
-                if selected {
-                    self.flow.select_child(c);
-                } else {
-                    self.flow.unselect_child(c);
-                }
+        self.syncing.set(true);
+        self.selection.unselect_all();
+        for (index, entry) in entries.iter().enumerate() {
+            if selection.contains(&entry.path) {
+                self.selection.select_item(index as u32, false);
             }
-            child = next;
         }
         self.syncing.set(false);
 
         // Thumbnails: apply cached images immediately, then generate previews
         // only for the cells the user can actually see.
         self.apply_thumbnails(app);
-        let (scroller, flow) = (self.scroller.clone(), self.flow.clone());
+        let list = self.list.clone();
         let paths = self.entries.clone();
+        let index_of = self.index_of.clone();
         let strong = Rc::downgrade(app);
         glib::idle_add_local_once(move || {
             if let Some(app) = strong.upgrade() {
-                queue_visible_thumbnails(&app, &scroller, &flow, &paths);
+                queue_visible_thumbnails(&app, &list, &index_of, &paths);
             }
         });
     }
 
-    fn build_cell(
-        &self,
-        app: &Rc<App>,
-        tab_id: u64,
-        entry: &Entry,
-        icon_size: i32,
-        show_tags: bool,
-    ) -> gtk::FlowBoxChild {
-        let b = gtk::Box::new(gtk::Orientation::Vertical, 3);
-        b.add_css_class("icon-cell");
-        b.set_halign(gtk::Align::Center);
-        b.set_valign(gtk::Align::Start);
-        // Every item has identical geometry: the cell, artwork holder, name row
-        // and metadata row all have fixed requests, so a thumbnail's natural
-        // size can never change the grid. FlowBox is homogeneous as well.
-        let cell_width = icon_size + 46;
-        b.set_size_request(cell_width, icon_size + 64);
-        b.set_hexpand(false);
-
-        let image = entry_icon(app, entry, icon_size);
-        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        holder.set_halign(gtk::Align::Center);
-        holder.set_valign(gtk::Align::Center);
-        holder.set_size_request(icon_size + 8, icon_size + 8);
-        holder.set_hexpand(false);
-        holder.set_vexpand(false);
-        holder.set_overflow(gtk::Overflow::Hidden);
-        holder.set_widget_name("thumb-holder");
-        holder.append(&image);
-        b.append(&holder);
-        if !super::has_custom_icon(app, entry)
-            && (entry.is_image() || entry.is_video() || entry.is_pdf())
-        {
-            let holder_widget: gtk::Widget = holder.clone().upcast();
-            self.images
-                .borrow_mut()
-                .insert(entry.path.clone(), holder_widget.downgrade());
-        }
-
-        let name_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        // Fill the cell and centre the text inside it. A centred box would
-        // shrink to the label's natural width and leave names visually offset
-        // from their icons.
-        name_row.set_halign(gtk::Align::Fill);
-        if show_tags {
-            let meta = app.meta.borrow();
-            if let Some(color) = meta.tag_names_for(&entry.path).first().and_then(|_| {
-                meta.item(&entry.path).and_then(|i| i.tags.first()).and_then(|id| meta.tag(id).map(|t| t.color.clone()))
-            }) {
-                drop(meta);
-                let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                dot.add_css_class("color-dot");
-                dot.add_css_class(&format!("swatch-{}", crate::theme::color_class(&color)));
-                dot.set_valign(gtk::Align::Center);
-                dot.set_size_request(6, 6);
-                name_row.append(&dot);
-            }
-        }
-        name_row.set_size_request(cell_width, 20);
-        let label = gtk::Label::new(Some(&entry.name));
-        label.add_css_class("icon-label");
-        // Names stay on one line and shorten in the middle, so a long file
-        // such as ndrjnrodfgdhrxvsuviud.png reads as ndr…d.png instead of
-        // wrapping or losing only its extension.
-        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        label.set_max_width_chars(18);
-        label.set_lines(1);
-        label.set_wrap(false);
-        label.set_single_line_mode(true);
-        label.set_justify(gtk::Justification::Center);
-        label.set_halign(gtk::Align::Center);
-        label.set_xalign(0.5);
-        label.set_hexpand(true);
-        name_row.append(&label);
-        b.append(&name_row);
-
-        let meta_label = gtk::Label::new(Some(&if entry.is_dir {
-            entry.type_label()
-        } else {
-            format_size(app, entry.size)
-        }));
-        meta_label.add_css_class("icon-meta");
-        meta_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        meta_label.set_max_width_chars(20);
-        meta_label.set_halign(gtk::Align::Center);
-        meta_label.set_xalign(0.5);
-        meta_label.set_size_request(cell_width, 16);
-        b.append(&meta_label);
-
-        b.set_tooltip_text(Some(&format!(
-            "{}\n{}\n{}",
-            entry.name,
-            entry.path.display(),
-            entry.type_label()
-        )));
-
-        let child = gtk::FlowBoxChild::new();
-        child.set_child(Some(&b));
-        child.set_tooltip_text(Some(&entry.path.display().to_string()));
-        super::install_row_drop(&child, app, tab_id);
-        if entry.hidden {
-            b.add_css_class("dimmed");
-        }
-        child.set_focusable(true);
-
-        // Click selection (plain, Ctrl-toggle and Shift-range) is handled by
-        // GtkFlowBox itself. A second gesture here toggled the same child a
-        // second time, so Ctrl+click ended up undoing its own selection.
-        child
+    /// Apply previews that are already cached for the cells on screen.
+    ///
+    /// Only the visible range is visited, and only its few instantiated cells
+    /// are walked, so a folder of thousands of images costs no more than one
+    /// screenful.
+    pub fn apply_thumbnails(&self, app: &Rc<App>) {
+        let entries = self.entries.borrow();
+        let index_of = self.index_of.borrow();
+        let Some((start, end)) = visible_index_range(&self.list, &index_of, entries.len()) else {
+            return;
+        };
+        let holders = cell_holders(&self.list);
+        self.apply_cached(app, &entries[start..end], &holders);
     }
 
-    /// Handle drop of files onto blank grid space (destination = current folder).
+    /// Show a preview that a worker just finished.
+    pub fn apply_thumbnail(&self, app: &Rc<App>, path: &Path, bucket: u32) {
+        if bucket != app.thumbnail_bucket() {
+            // Rendered for an icon size the user has since changed.
+            return;
+        }
+        let holders = cell_holders(&self.list);
+        let Some(holder) = holders.get(path).cloned() else {
+            return;
+        };
+        if showing_thumbnail(&holder) {
+            return;
+        }
+        let Some(texture) = app
+            .thumb_textures
+            .borrow()
+            .get(&(path.to_path_buf(), bucket))
+        else {
+            return;
+        };
+        show_thumbnail(&holder, &texture, app.effective_icon_size().max(24), true);
+    }
+
+    /// Paint the previews for this slice that are already decoded in memory.
     ///
-    /// Thumbnails are applied in small batches. A folder with hundreds of
-    /// images therefore paints immediately with its icons, while decoded
-    /// previews fade in progressively instead of freezing the window.
-    pub fn apply_thumbnails(&self, app: &Rc<App>) {
-        let icon_size = app.settings.borrow().icon_size.max(24);
+    /// Anything cached on disk but not yet in memory is handed to the worker
+    /// pool, so the UI thread never decodes an image.
+    fn apply_cached(
+        &self,
+        app: &Rc<App>,
+        entries: &[Entry],
+        holders: &HashMap<PathBuf, gtk::Box>,
+    ) {
+        let bucket = app.thumbnail_bucket();
+        let icon_size = app.effective_icon_size().max(24);
         let cache = app.thumbs.borrow();
-        let images = self.images.borrow();
-        let mut budget = 40usize;
-        let mut pending = false;
-        for (path, weak) in images.iter() {
-            let Some(Some(thumb)) = cache.get(path) else { continue };
-            let Some(holder) = weak.upgrade().and_then(|w| w.downcast::<gtk::Box>().ok()) else {
+        let textures = app.thumb_textures.borrow();
+        let mut missing: Vec<(PathBuf, Entry)> = Vec::new();
+        for entry in entries {
+            let Some(holder) = holders.get(&entry.path) else { continue };
+            if showing_thumbnail(holder) {
+                continue;
+            }
+            let Some(Some(_)) = cache.get(&entry.path).and_then(|m| m.get(&bucket)) else {
                 continue;
             };
-            // Already showing a thumbnail: never re-decode or re-fade it. The
-            // check has to match what is appended below (a GtkImage); looking
-            // for a GtkPicture never matched, so every pass reset the same
-            // cells to the start of their fade and left them blank.
-            if holder
-                .first_child()
-                .map(|c| c.has_css_class("thumb-image"))
-                .unwrap_or(false)
-            {
-                continue;
+            match textures.get(&(entry.path.clone(), bucket)) {
+                Some(texture) => show_thumbnail(holder, &texture, icon_size, false),
+                None => missing.push((entry.path.clone(), entry.clone())),
             }
-            if budget == 0 {
-                pending = true;
-                continue;
-            }
-            let Ok(texture) = gtk::gdk::Texture::from_filename(thumb) else { continue };
-            budget -= 1;
-            while let Some(child) = holder.first_child() {
-                holder.remove(&child);
-            }
-            // GtkImage requests exactly `pixel_size` and scales the paintable
-            // proportionally inside that square. Unlike GtkPicture, its natural
-            // size cannot grow the cell when the source photo is very tall or
-            // wide, which is what keeps the grid perfectly uniform.
-            let pic = gtk::Image::from_paintable(Some(&texture));
-            pic.add_css_class("thumb-image");
-            pic.set_pixel_size(icon_size);
-            pic.set_halign(gtk::Align::Center);
-            pic.set_valign(gtk::Align::Center);
-            pic.set_hexpand(false);
-            pic.set_vexpand(false);
-            holder.append(&pic);
-            fade_in(&pic);
         }
-        drop(images);
+        drop(textures);
         drop(cache);
-        if pending {
-            let app = app.clone();
-            glib::idle_add_local_once(move || app.refresh_thumbnails());
+        if !missing.is_empty() {
+            app.request_textures(missing, bucket);
         }
     }
 
@@ -681,14 +441,14 @@ impl IconView {
             gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE,
         );
         let strong = Rc::downgrade(app);
-        let flow = self.flow.clone();
+        let list = self.list.clone();
         target.connect_enter(move |_, _, _| {
-            flow.add_css_class("drop-hover");
+            list.add_css_class("drop-hover");
             gtk::gdk::DragAction::MOVE
         });
-        let flow2 = self.flow.clone();
+        let list2 = self.list.clone();
         target.connect_leave(move |_| {
-            flow2.remove_css_class("drop-hover");
+            list2.remove_css_class("drop-hover");
         });
         let strong2 = strong.clone();
         target.connect_drop(move |_, value, _, _| {
@@ -705,94 +465,428 @@ impl IconView {
             true
         });
         let _ = strong;
-        self.flow.add_controller(target);
+        self.list.add_controller(target);
     }
 
     pub fn apply_selection(&self, selection: &std::collections::HashSet<PathBuf>) {
         self.syncing.set(true);
-        let mut child = self.flow.first_child();
-        while let Some(c) = child {
-            let next = c.next_sibling();
-            if let Some(c) = c.downcast_ref::<gtk::FlowBoxChild>() {
-                let idx = c.index();
-                let selected = idx >= 0
-                    && self
-                        .entries
-                        .borrow()
-                        .get(idx as usize)
-                        .map(|e| selection.contains(&e.path))
-                        .unwrap_or(false);
-                if selected {
-                    self.flow.select_child(c);
-                } else {
-                    self.flow.unselect_child(c);
-                }
+        self.selection.unselect_all();
+        let entries = self.entries.borrow();
+        for (index, entry) in entries.iter().enumerate() {
+            if selection.contains(&entry.path) {
+                self.selection.select_item(index as u32, false);
             }
-            child = next;
         }
         self.syncing.set(false);
     }
 }
 
-/// Queue previews for the cells currently inside (or one screen around) the
-/// viewport. Off-screen files are never decoded, so opening a folder of
-/// thousands of photos no longer spends minutes generating previews nobody
-/// asked to see.
+/// Build the cell factory: `setup` creates the widgets once per pooled cell,
+/// `bind` points them at an entry.
+fn icon_factory(app_ref: &Rc<App>, tab_id: u64) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    let setup_app = Rc::downgrade(app_ref);
+    let bind_app = Rc::downgrade(app_ref);
+
+    factory.connect_setup(move |_, item| {
+        let Some(list_item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        row.add_css_class("icon-cell");
+        row.set_halign(gtk::Align::Center);
+        row.set_valign(gtk::Align::Start);
+        row.set_hexpand(false);
+
+        // Fixed-size holder that swaps its icon for a thumbnail picture.
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        holder.set_halign(gtk::Align::Center);
+        holder.set_valign(gtk::Align::Center);
+        holder.set_hexpand(false);
+        holder.set_vexpand(false);
+        holder.set_overflow(gtk::Overflow::Hidden);
+        holder.set_widget_name("thumb-holder");
+        row.append(&holder);
+
+        let name_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        name_row.set_halign(gtk::Align::Fill);
+        // Tag colour dot; hidden unless the entry carries a tag.
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("color-dot");
+        dot.set_valign(gtk::Align::Center);
+        dot.set_size_request(6, 6);
+        dot.set_visible(false);
+        name_row.append(&dot);
+
+        let name = gtk::Label::new(None);
+        name.add_css_class("icon-label");
+        // Names stay on one line and shorten in the middle, so a long file
+        // such as ndrjnrodfgdhrxvsuviud.png reads as ndr…d.png instead of
+        // wrapping or losing only its extension.
+        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        name.set_max_width_chars(18);
+        name.set_lines(1);
+        name.set_wrap(false);
+        name.set_single_line_mode(true);
+        name.set_justify(gtk::Justification::Center);
+        name.set_halign(gtk::Align::Center);
+        name.set_xalign(0.5);
+        name.set_hexpand(true);
+        name_row.append(&name);
+        row.append(&name_row);
+
+        let meta = gtk::Label::new(None);
+        meta.add_css_class("icon-meta");
+        meta.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        meta.set_max_width_chars(20);
+        meta.set_halign(gtk::Align::Center);
+        meta.set_xalign(0.5);
+        row.append(&meta);
+
+        list_item.set_child(Some(&row));
+        if let Some(app) = setup_app.upgrade() {
+            // Cells must be born at their real size: a zero-sized cell lets
+            // the grid decide the whole folder fits in a handful of columns,
+            // which realises every item instead of virtualising them.
+            let icon_size = app.effective_icon_size().max(24);
+            let cell_width = icon_size + 46;
+            row.set_size_request(cell_width, icon_size + 64);
+            holder.set_size_request(icon_size + 8, icon_size + 8);
+            name_row.set_size_request(cell_width, 20);
+            meta.set_size_request(cell_width, 16);
+            super::install_row_drop(&row, &app, tab_id);
+        }
+    });
+
+    factory.connect_bind(move |_, item| {
+        let (Some(list_item), Some(app)) =
+            (item.downcast_ref::<gtk::ListItem>(), bind_app.upgrade())
+        else {
+            return;
+        };
+        let Some(obj) = list_item
+            .item()
+            .and_then(|o| o.downcast::<glib::BoxedAnyObject>().ok())
+        else {
+            return;
+        };
+        let entry = obj.borrow::<Entry>().clone();
+        drop(obj);
+        let Some(row) = list_item.child().and_then(|c| c.downcast::<gtk::Box>().ok()) else {
+            return;
+        };
+        // Resolve the widgets before mutating: replacing the icon can detach
+        // the old image, so walking siblings afterwards is unreliable.
+        let Some(holder) = row.first_child().and_then(|c| c.downcast::<gtk::Box>().ok()) else {
+            return;
+        };
+        let Some(name_row) = holder
+            .next_sibling()
+            .and_then(|c| c.downcast::<gtk::Box>().ok())
+        else {
+            return;
+        };
+        let dot = name_row.first_child().and_then(|c| c.downcast::<gtk::Box>().ok());
+        let name = dot
+            .as_ref()
+            .and_then(|d| d.next_sibling())
+            .and_then(|c| c.downcast::<gtk::Label>().ok());
+        let meta = name_row
+            .next_sibling()
+            .and_then(|c| c.downcast::<gtk::Label>().ok());
+
+        let icon_size = app.effective_icon_size().max(24);
+        let cell_width = icon_size + 46;
+        row.set_size_request(cell_width, icon_size + 64);
+        name_row.set_size_request(cell_width, 20);
+        row.set_tooltip_text(Some(&entry.path.display().to_string()));
+
+        if let Some(name) = &name {
+            name.set_label(&entry.name);
+            if entry.is_dir {
+                name.add_css_class("folder-name");
+            } else {
+                name.remove_css_class("folder-name");
+            }
+        }
+        if let Some(meta) = &meta {
+            meta.set_size_request(cell_width, 16);
+            meta.set_label(&if entry.is_dir {
+                entry.type_label()
+            } else {
+                format_size(&app, entry.size)
+            });
+        }
+        if let Some(dot) = &dot {
+            let color = if app.settings.borrow().show_tag_dots {
+                let meta = app.meta.borrow();
+                meta.tag_names_for(&entry.path).first().and_then(|_| {
+                    meta.item(&entry.path)
+                        .and_then(|item| item.tags.first())
+                        .and_then(|id| meta.tag(id).map(|tag| tag.color.clone()))
+                })
+            } else {
+                None
+            };
+            match color {
+                Some(color) => {
+                    dot.set_css_classes(&[
+                        "color-dot",
+                        &format!("swatch-{}", crate::theme::color_class(&color)),
+                    ]);
+                    dot.set_visible(true);
+                }
+                None => {
+                    dot.set_css_classes(&["color-dot"]);
+                    dot.set_visible(false);
+                }
+            }
+        }
+
+        if entry.hidden {
+            row.add_css_class("dimmed");
+        } else {
+            row.remove_css_class("dimmed");
+        }
+
+        // Swap the artwork for the current icon size.
+        while let Some(child) = holder.first_child() {
+            holder.remove(&child);
+        }
+        let image = entry_icon(&app, &entry, icon_size);
+        holder.append(&image);
+        holder.set_size_request(icon_size + 8, icon_size + 8);
+
+        // A rebind (resize, relayout) paints an already decoded preview
+        // immediately; otherwise ask for the texture when the file is cached,
+        // so the cell fills in without waiting for another repaint.
+        if super::wants_thumbnail(&app, &entry) {
+            let bucket = app.thumbnail_bucket();
+            let cached = app
+                .thumbs
+                .borrow()
+                .get(&entry.path)
+                .and_then(|buckets| buckets.get(&bucket).cloned())
+                .flatten();
+            match app
+                .thumb_textures
+                .borrow()
+                .get(&(entry.path.clone(), bucket))
+            {
+                Some(texture) => show_thumbnail(&holder, &texture, icon_size, false),
+                None => {
+                    let job = vec![(entry.path.clone(), entry.clone())];
+                    if cached.is_some() {
+                        // Only the texture is missing.
+                        app.request_textures(job, bucket);
+                    } else {
+                        // A freshly bound cell primes its own preview, so the
+                        // grid does not depend on a viewport scan to start.
+                        app.queue_visible_thumbnails(job, bucket);
+                    }
+                }
+            }
+        }
+    });
+
+    factory
+}
+
+/// Queue previews for the cells currently inside the viewport. Off-screen files
+/// are never decoded, so opening a folder of thousands of photos no longer
+/// spends minutes generating previews nobody asked to see.
+///
+/// The grid only instantiates cells near the viewport, so their tooltips give
+/// the visible range directly.
 fn queue_visible_thumbnails(
     app: &Rc<App>,
-    scroller: &gtk::ScrolledWindow,
-    flow: &gtk::FlowBox,
+    list: &gtk::GridView,
+    index_of: &Rc<RefCell<HashMap<PathBuf, usize>>>,
     entries: &Rc<RefCell<Vec<Entry>>>,
 ) {
     if !app.settings.borrow().thumbnails {
         return;
     }
-    let size = app.settings.borrow().icon_size.max(24) as u32;
-    let vadj = scroller.vadjustment();
-    let page = vadj.page_size().max(1.0);
-    // The visible area plus a single row below it: enough to make scrolling
-    // feel instant without decoding a whole (potentially huge) folder.
-    let lookahead = (app.settings.borrow().icon_size.max(24) + 64) as f64;
-    let top = vadj.value();
-    let bottom = vadj.value() + page + lookahead;
+    let bucket = app.thumbnail_bucket();
+    let icon_size = app.effective_icon_size().max(24);
+    let list_entries = entries.borrow();
+    if list_entries.is_empty() {
+        return;
+    }
+    let index_of = index_of.borrow();
+    let holders = cell_holders(list);
+
+    let Some((start, end)) = visible_index_range(list, &index_of, list_entries.len()) else {
+        // Before the first allocation no cells are bound yet. Warm one
+        // screenful at the lower priority; the resize handler scans the real
+        // viewport once the grid is laid out.
+        let jobs = list_entries
+            .iter()
+            .filter(|entry| super::wants_thumbnail(app, entry))
+            .take(24)
+            .map(|entry| (entry.path.clone(), entry.clone()))
+            .collect();
+        app.queue_thumbnails(jobs, bucket);
+        return;
+    };
+
     let mut jobs: Vec<(PathBuf, Entry)> = Vec::new();
-    let mut child = flow.first_child();
-    while let Some(c) = child {
-        let next = c.next_sibling();
-        if let Some(bounds) = c.compute_bounds(scroller) {
-            let y = bounds.y() as f64;
-            let h = bounds.height() as f64;
-            if y + h >= top && y <= bottom {
-                if let Some(cell) = c.downcast_ref::<gtk::FlowBoxChild>() {
-                    let idx = cell.index();
-                    if idx >= 0 {
-                        if let Some(entry) = entries.borrow().get(idx as usize) {
-                            if super::wants_thumbnail(app, entry) {
-                                jobs.push((entry.path.clone(), entry.clone()));
-                            }
-                        }
+    let mut missing: Vec<(PathBuf, Entry)> = Vec::new();
+    let cache = app.thumbs.borrow();
+    let textures = app.thumb_textures.borrow();
+    for entry in &list_entries[start..end] {
+        if !super::wants_thumbnail(app, entry) {
+            continue;
+        }
+        let cached = cache.get(&entry.path).and_then(|m| m.get(&bucket));
+        let Some(Some(_)) = cached else {
+            jobs.push((entry.path.clone(), entry.clone()));
+            continue;
+        };
+        let Some(holder) = holders.get(&entry.path) else { continue };
+        if showing_thumbnail(holder) {
+            continue;
+        }
+        match textures.get(&(entry.path.clone(), bucket)) {
+            Some(texture) => show_thumbnail(holder, &texture, icon_size, false),
+            None => missing.push((entry.path.clone(), entry.clone())),
+        }
+    }
+    drop(textures);
+    drop(cache);
+    if !missing.is_empty() {
+        app.request_textures(missing, bucket);
+    }
+    if !jobs.is_empty() {
+        app.queue_visible_thumbnails(jobs, bucket);
+    }
+}
+
+/// Holders of the currently instantiated cells, keyed by entry path.
+fn cell_holders(list: &gtk::GridView) -> HashMap<PathBuf, gtk::Box> {
+    let mut holders = HashMap::new();
+    let mut child = list.first_child();
+    while let Some(widget) = child {
+        if let Some(row) = cell_row(&widget) {
+            if let Some(text) = row.tooltip_text() {
+                let path = PathBuf::from(&text);
+                if path.is_absolute() {
+                    if let Some(holder) = row
+                        .first_child()
+                        .and_then(|c| c.downcast::<gtk::Box>().ok())
+                    {
+                        holders.insert(path, holder);
                     }
                 }
             }
         }
-        child = next;
+        child = widget.next_sibling();
     }
-    if jobs.is_empty() && (flow.width() == 0 || flow.height() == 0) {
-        // Before the first allocation there are no cell bounds to test. Queue
-        // one screenful at the lower priority; the size-change handler scans
-        // the real viewport once the grid is laid out.
-        let list = entries.borrow();
-        jobs = list
-            .iter()
-            .filter(|e| super::wants_thumbnail(app, e))
-            .take(24)
-            .map(|e| (e.path.clone(), e.clone()))
-            .collect();
-        app.queue_thumbnails(jobs, size);
-        return;
+    holders
+}
+
+/// The cell row inside one of the grid's list-item wrappers. GTK wraps every
+/// instantiated cell in a `GtkListItemWidget`; the factory's widget is its
+/// child.
+fn cell_row(widget: &gtk::Widget) -> Option<gtk::Box> {
+    if let Some(row) = widget.downcast_ref::<gtk::Box>() {
+        if row.has_css_class("icon-cell") {
+            return Some(row.clone());
+        }
     }
-    if !jobs.is_empty() {
-        app.queue_visible_thumbnails(jobs, size);
+    widget
+        .first_child()
+        .and_then(|child| child.downcast::<gtk::Box>().ok())
+}
+
+/// Range of entry indices whose cells are instantiated, plus one screen of
+/// lookahead. `None` before the first layout.
+fn visible_index_range(
+    list: &gtk::GridView,
+    index_of: &HashMap<PathBuf, usize>,
+    total: usize,
+) -> Option<(usize, usize)> {
+    if total == 0 {
+        return None;
+    }
+    let mut min = usize::MAX;
+    let mut max = 0usize;
+    let mut found = false;
+    let mut child = list.first_child();
+    while let Some(widget) = child {
+        if let Some(row) = cell_row(&widget) {
+            if let Some(text) = row.tooltip_text() {
+                let path = PathBuf::from(&text);
+                if let Some(index) = index_of.get(&path) {
+                    min = min.min(*index);
+                    max = max.max(*index);
+                    found = true;
+                }
+            }
+        }
+        child = widget.next_sibling();
+    }
+    if !found {
+        return None;
+    }
+    let span = max.saturating_sub(min).saturating_add(1);
+    let start = min.saturating_sub(span);
+    let end = max.saturating_add(span).saturating_add(1).min(total);
+    Some((start.min(total), end.max(start.min(total))))
+}
+
+/// Path stored on a cell's tooltip, found through the widget under the pointer.
+///
+/// Inner widgets carry their own tips (a coloured folder explains its tint), so
+/// only absolute paths count as the cell's entry.
+fn tooltip_path(widget: &gtk::Widget) -> Option<PathBuf> {
+    let mut current = Some(widget.clone());
+    while let Some(widget) = current {
+        if let Some(text) = widget.tooltip_text() {
+            let path = PathBuf::from(&text);
+            if path.is_absolute() {
+                return Some(path);
+            }
+        }
+        current = widget.parent();
+    }
+    None
+}
+
+/// Translate scroller-relative pointer coordinates into grid coordinates.
+fn list_point(
+    list: &gtk::GridView,
+    scroller: &gtk::ScrolledWindow,
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64)> {
+    let origin = list.compute_point(scroller, &gtk::graphene::Point::new(0.0, 0.0))?;
+    Some((x - origin.x() as f64, y - origin.y() as f64))
+}
+
+fn showing_thumbnail(holder: &gtk::Box) -> bool {
+    holder
+        .first_child()
+        .map(|child| child.has_css_class("thumb-image"))
+        .unwrap_or(false)
+}
+
+/// Swap a holder's file icon for its preview. `GtkImage` requests exactly
+/// `pixel_size` and scales the paintable proportionally inside that square;
+/// unlike `GtkPicture` its natural size cannot grow the cell, which keeps the
+/// grid uniform.
+fn show_thumbnail(holder: &gtk::Box, texture: &gdk::Texture, icon_size: i32, fade: bool) {
+    while let Some(child) = holder.first_child() {
+        holder.remove(&child);
+    }
+    let pic = gtk::Image::from_paintable(Some(texture));
+    pic.add_css_class("thumb-image");
+    pic.set_pixel_size(icon_size);
+    pic.set_halign(gtk::Align::Center);
+    pic.set_valign(gtk::Align::Center);
+    pic.set_hexpand(false);
+    pic.set_vexpand(false);
+    holder.append(&pic);
+    if fade {
+        fade_in(&pic);
     }
 }
 
@@ -821,42 +915,6 @@ fn fade_in(widget: &impl IsA<gtk::Widget>) {
     });
 }
 
-/// Translate scroller-relative pointer coordinates into grid coordinates.
-fn flow_point(
-    flow: &gtk::FlowBox,
-    scroller: &gtk::ScrolledWindow,
-    x: f64,
-    y: f64,
-) -> Option<(f64, f64)> {
-    let origin = flow.compute_point(scroller, &gtk::graphene::Point::new(0.0, 0.0))?;
-    Some((x - origin.x() as f64, y - origin.y() as f64))
+fn gdk_actions() -> gdk::DragAction {
+    gdk::DragAction::COPY | gdk::DragAction::MOVE | gdk::DragAction::LINK
 }
-
-/// Index of the tile whose visible card is under the point (grid coordinates).
-///
-/// GtkFlowBox stretches each child across a whole column, so a child's bounds
-/// can be far wider than the icon card drawn inside it. Testing the card keeps
-/// clicks in the gaps between icons from selecting - or right-clicking - a
-/// neighbour, and lets the empty canvas fall through to folder actions.
-fn tile_index_at(flow: &gtk::FlowBox, x: f64, y: f64) -> Option<i32> {
-    if x < 0.0 || y < 0.0 {
-        return None;
-    }
-    let child = flow.child_at_pos(x as i32, y as i32)?;
-    let bounds = child.child()?.compute_bounds(flow)?;
-    let (tx, ty) = (bounds.x() as f64, bounds.y() as f64);
-    if x >= tx && x <= tx + bounds.width() as f64 && y >= ty && y <= ty + bounds.height() as f64
-    {
-        Some(child.index())
-    } else {
-        None
-    }
-}
-
-fn gdk_actions() -> gtk::gdk::DragAction {
-    gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::LINK
-}
-
-/// Keep the `TabState` type in scope for documentation links.
-#[allow(dead_code)]
-fn _state_ty(_: &TabState) {}

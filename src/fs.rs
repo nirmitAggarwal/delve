@@ -199,6 +199,13 @@ impl Entry {
         )
     }
 
+    pub fn is_font(&self) -> bool {
+        matches!(
+            self.ext().as_str(),
+            "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2" | "pfb" | "pfa"
+        )
+    }
+
     pub fn permissions_string(&self) -> String {
         if self.mode == 0 {
             return "—".into();
@@ -530,6 +537,10 @@ pub struct ScanNode {
     pub direct_folders: u64,
     pub denied: bool,
     pub truncated: bool,
+    /// Whether this folder's children were actually listed. Folders at the
+    /// scan's depth limit are left unscanned so the view can load them lazily
+    /// when the user expands them.
+    pub scanned: bool,
 }
 
 pub struct ScanResult {
@@ -574,6 +585,7 @@ pub fn scan_tree(root: &Path, cfg: ScanConfig, cancel: Arc<AtomicBool>, progress
         direct_folders: 0,
         denied: false,
         truncated: false,
+        scanned: false,
     }];
     let mut queue = std::collections::VecDeque::new();
     queue.push_back(0usize);
@@ -604,10 +616,12 @@ pub fn scan_tree(root: &Path, cfg: ScanConfig, cancel: Arc<AtomicBool>, progress
             Ok(rd) => rd,
             Err(_) => {
                 nodes[idx].denied = true;
+                nodes[idx].scanned = true;
                 errors += 1;
                 continue;
             }
         };
+        nodes[idx].scanned = true;
         let mut children: Vec<Entry> = Vec::new();
         for item in rd {
             let Ok(item) = item else { errors += 1; continue };
@@ -641,6 +655,7 @@ pub fn scan_tree(root: &Path, cfg: ScanConfig, cancel: Arc<AtomicBool>, progress
                 direct_folders: 0,
                 denied: false,
                 truncated: false,
+                scanned: false,
             });
             nodes[idx].child_count += 1;
             if child_is_dir {

@@ -227,6 +227,8 @@ pub struct TabState {
     pub scan_progress: String,
     pub scan_cancel: Option<Arc<AtomicBool>>,
     pub collapsed: HashSet<PathBuf>,
+    /// Folders whose deeper contents are being loaded on demand.
+    pub expanding: HashSet<PathBuf>,
     pub treemap_root: Option<PathBuf>,
     pub treemap_metric_allocated: bool,
     pub treemap_filter: TreemapFilter,
@@ -271,6 +273,7 @@ impl TabState {
             scan_progress: String::new(),
             scan_cancel: None,
             collapsed: HashSet::new(),
+            expanding: HashSet::new(),
             treemap_root: None,
             treemap_metric_allocated: false,
             treemap_filter: TreemapFilter::All,
