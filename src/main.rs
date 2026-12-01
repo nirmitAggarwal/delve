@@ -6,6 +6,7 @@
 
 mod actions;
 mod app;
+mod automation;
 mod dialogs;
 mod dispatch;
 mod fs;
@@ -69,6 +70,9 @@ fn main() -> gtk::glib::ExitCode {
         }
         let app = app::App::new(application.clone(), startup_path.clone());
         app.window.present();
+        if std::env::var_os("DELVE_OPEN_AUTOMATION").is_some() {
+            automation::ui::open(&app);
+        }
         APP.with(|slot| *slot.borrow_mut() = Some(app));
     });
 

@@ -242,6 +242,12 @@ impl App {
     pub fn new(gtk_app: gtk::Application, startup_path: Option<PathBuf>) -> Rc<App> {
         crate::paths::ensure_dirs();
         let settings = Settings::load();
+        // Refresh the protected built-in command definitions and import any
+        // legacy run-command profiles before the Studio can open. The old
+        // profiles stay in settings.json, so the existing feature keeps
+        // working while the library gains an equivalent command.
+        crate::automation::store::install_builtins();
+        crate::automation::store::migrate_legacy_commands(&settings.commands);
         let meta = Metadata::load();
         let mut saved_folder_colors: Vec<String> = meta
             .items

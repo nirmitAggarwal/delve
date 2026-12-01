@@ -88,7 +88,8 @@ Run without installing:
 | [Install on Linux](docs/install-linux.md) | Tarball, source, per-user and system installs, verification, and removal. |
 | [Build and release](docs/build-and-release.md) | Toolchain, release builds, metadata validation, packaging, and the release checklist. |
 | [Support](docs/support.md) | Diagnostics, logs, recovery, common problems, and report templates. |
-| [Folder commands](docs/folder-commands.md) | Command-set scopes, argv rules, execution modes, quick slots, and safety. |
+| [Folder commands](docs/folder-commands.md) | Legacy command sets: scopes, argv rules, execution modes, quick slots, and safety. |
+| [Commands & workflow automation](docs/automation.md) | Command library and visual Workflow Studio: scopes, DAG execution, live status, storage, safety, and testing. |
 | [Theme format](docs/theme-format.md) | Tokens, metrics, typography, extra CSS, validation, and live reload. |
 | [Bundled icons](assets/icons/README.md) | Icon provenance, licensing, counts, and refresh instructions. |
 
@@ -154,6 +155,12 @@ placeholders, `Shift+S` quick slots, a multi-set picker, streamed background
 output, a detached run window, and a separate-terminal mode. Every command is an
 argv list, never an implicitly interpreted shell string. See
 [Folder commands](docs/folder-commands.md).
+
+The newer **Commands & workflow automation** system adds a scoped command
+library and a visual Workflow Studio for dependency graphs with parallel
+branches, conditions, timeouts, cancellation and live per-node status. It is
+documented in [Commands & workflow automation](docs/automation.md); existing
+folder command sets keep working and are imported once into the new library.
 
 Terminal detection scans `PATH`; nothing is hard-coded to a desktop. Configure
 an explicit template in **Settings → Terminal** if needed.

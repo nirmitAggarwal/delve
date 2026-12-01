@@ -9,7 +9,8 @@ the complete documentation set for version 1.0.1.
 | [Install on Linux](install-linux.md) | Prebuilt tarballs, per-user and system installs, source builds, and uninstalling. |
 | [Build and release](build-and-release.md) | Developer setup, release builds, versioning, metadata checks, and producing a tarball. |
 | [Support](support.md) | Diagnostics, log files, recovery, common problems, and what information to include in a report. |
-| [Folder commands](folder-commands.md) | Command sets: scopes, argv rules, placeholders, execution modes, quick slots, and safety. |
+| [Folder commands](folder-commands.md) | Legacy command sets: scopes, argv rules, placeholders, execution modes, quick slots, and safety. |
+| [Commands & workflow automation](automation.md) | The command library and Workflow Studio: scopes, DAG execution, live status, storage, safety, and the full test checklist. |
 | [Theme format](theme-format.md) | Theme tokens, metrics, typography, extra CSS, validation, and live reload. |
 
 Project-level files:

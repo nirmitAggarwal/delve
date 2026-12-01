@@ -448,6 +448,22 @@ impl Sidebar {
             library.append(&empty);
         }
 
+        // --- Automation -----------------------------------------------------
+        // Delve's command library and workflow engine live in their own
+        // window; the sidebar only provides the entry point.
+        let automation = section(app, &self.content, "AUTOMATION", "automation", &sidebar_snapshot);
+        let automation_row = nav_row(app, "system-run-symbolic", "Commands & workflows", None);
+        automation_row.set_tooltip_text(Some("Command library and Workflow Studio"));
+        {
+            let strong = Rc::downgrade(app);
+            automation_row.connect_clicked(move |_| {
+                if let Some(app) = strong.upgrade() {
+                    crate::automation::ui::open(&app);
+                }
+            });
+        }
+        automation.append(&automation_row);
+
         // --- Network --------------------------------------------------------
         let network = section(app, &self.content, "NETWORK", "network", &sidebar_snapshot);
         let net_mounts = crate::paths::network_mounts();

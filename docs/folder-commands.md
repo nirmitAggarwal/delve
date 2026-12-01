@@ -1,5 +1,10 @@
 # Folder commands
 
+> Folder command sets remain supported. Delve also ships a newer
+> [Commands & workflow automation](automation.md) system: a scoped command
+> library plus a visual Workflow Studio for dependency graphs. Your existing
+> command sets are imported once into that library, and nothing here changes.
+
 Folder commands let you attach reusable commands to a folder (or a folder
 tree) and run them from Delve's context menu, Quick Spotlight, or a command
 set picker. Delve never runs a command set on navigation, on file selection,

@@ -713,6 +713,37 @@ paned > separator:hover { background-color: @accent; }
 .drawer { background-color: @sidebar_bg; border: 1px solid @border_strong; border-radius: @radius_large; box-shadow: 0 18px 50px @shadow; }
 .drawer-scrim { background-color: rgba(0,0,0,0.35); }
 
+/* ---------- command & workflow studio ---------- */
+.workflow-toolbar { background-color: @toolbar_bg; border-bottom: 1px solid @border_subtle; }
+.workflow-canvas { background-color: @canvas_bg; }
+.wf-node {
+  background-color: @panel_bg;
+  border: 1px solid @border_strong;
+  border-radius: 10px;
+  padding: 7px 9px;
+}
+.wf-node.selected { border-color: @accent; box-shadow: 0 0 0 1px @accent; }
+.wf-node-title { font-weight: 600; font-size: 9.5pt; }
+.wf-node-index { font-size: 8pt; color: @text_muted; }
+.wf-node-sub { font-size: 8pt; color: @text_secondary; }
+.wf-node-status { font-size: 8pt; color: @text_muted; }
+.wf-status-pending { opacity: 0.88; }
+.wf-status-ready { border-color: @border_selected; }
+.wf-status-running { border-color: @accent; }
+.wf-status-running .wf-node-status { color: @accent; }
+.wf-status-done .wf-node-status { color: @success; }
+.wf-status-failed { border-color: @danger; }
+.wf-status-failed .wf-node-status { color: @danger; }
+.wf-status-skipped { opacity: 0.55; }
+.wf-status-cancelled { opacity: 0.5; }
+.wf-library-row {
+  background: transparent; border: none; box-shadow: none;
+  border-radius: 7px; padding: 4px 6px; min-height: 0;
+}
+.wf-library-row:hover { background-color: @hover_bg; }
+.wf-library-name { font-size: 9pt; }
+.wf-output { background-color: @canvas_bg; border-radius: 6px; padding: 2px; }
+
 /* ---------- density ---------- */
 .density-compact .icon-cell { padding: 4px 3px; }
 .density-compact .detail-row { min-height: 22px; }
