@@ -8,6 +8,9 @@
   <developer id="io.github.delve">
     <name>Delve contributors</name>
   </developer>
+  <url type="homepage">https://github.com/nirmitAggarwal/delve</url>
+  <url type="bugtracker">https://github.com/nirmitAggarwal/delve/issues</url>
+  <url type="vcs-browser">https://github.com/nirmitAggarwal/delve</url>
 
   <description>
     <p>
@@ -40,6 +43,17 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.0.2" date="2026-12-05">
+      <description>
+        <p>Bug-fix release with a Flatpak bundle and scripted Debian packaging.</p>
+        <ul>
+          <li>Right-click menus now open everywhere in the window, including around the vertical centre, and tall menus scroll instead of failing to appear.</li>
+          <li>Font previews render in the selected font file's own typeface instead of the default UI font.</li>
+          <li>Every release now ships a Flatpak bundle built against org.gnome.Platform, plus a Debian package built by scripts/build-deb.sh.</li>
+          <li>Tag-driven release workflow publishes x86_64 and aarch64 tarballs, Debian packages, Flatpak bundles, and checksums.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-11-28">
       <description>
         <p>Patch release with responsive Icon view selection and distro packages.</p>

@@ -6,6 +6,47 @@ All notable changes to Delve are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-05
+
+### Added
+
+- A Flatpak bundle built against `org.gnome.Platform`, with vendored Cargo
+  sources so it builds offline. The sandbox carries its own GTK, so the Flatpak
+  runs on distributions older than the GTK 4.10 requirement.
+- `scripts/build-deb.sh`, which compiles the Cargo app and produces a Debian
+  policy-compliant `.deb` with computed runtime dependencies, `md5sums`,
+  `copyright`, a Debian changelog, and cache-refresh maintainer scripts.
+- `.github/workflows/release.yml`: tag-driven release builds for `x86_64` and
+  `aarch64` that attach the tarball, `.deb`, Flatpak bundle, and `SHA256SUMS` to
+  a GitHub release.
+- `scripts/release.sh --publish` for a local build-and-upload with the GitHub
+  CLI, and `scripts/write-checksums.sh` for artifact checksums.
+- [Supported Linux distributions](docs/supported-distributions.md) documents the
+  GTK and glibc baselines, support tiers, and which artifact to use per
+  distribution.
+
+### Changed
+
+- `scripts/release.sh` now builds every artifact and can publish to GitHub;
+  `scripts/package-native.sh` no longer builds `.deb` files, leaving one
+  authoritative Debian builder.
+- The AppStream metadata declares the project homepage and bug tracker, so
+  validation no longer reports a missing homepage.
+- Removed the unused `debian/` packaging scaffold in favour of the scripted
+  `.deb` build.
+
+### Fixed
+
+- Right-click menus in the file views now open everywhere in the window. A tall
+  menu near the vertical centre was silently left unmapped by GTK because it fit
+  neither above nor below the pointer; menus are now height-capped and scroll,
+  and the details-view menu is anchored at the click instead of by the row's
+  offset.
+- Font previews render the selected file's own typeface. Pango caches
+  fontconfig's family list, so the newly registered family was unknown and the
+  specimen fell back to the default UI font; the font map is now refreshed
+  before the specimen is drawn.
+
 ## [1.0.1] - 2026-11-28
 
 ### Added

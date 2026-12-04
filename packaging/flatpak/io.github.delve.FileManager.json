@@ -1,0 +1,64 @@
+{
+  "id": "io.github.delve.FileManager",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "51",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
+  ],
+  "command": "delve",
+  "finish-args": [
+    "--share=ipc",
+    "--share=network",
+    "--socket=fallback-x11",
+    "--socket=wayland",
+    "--device=dri",
+    "--filesystem=host",
+    "--filesystem=/media",
+    "--filesystem=/run/media",
+    "--filesystem=xdg-run/gvfsd",
+    "--talk-name=org.gtk.vfs.*",
+    "--system-talk-name=org.freedesktop.UDisks2"
+  ],
+  "cleanup": [
+    "/include",
+    "/lib/pkgconfig",
+    "/share/pkgconfig",
+    "/share/doc",
+    "/share/gir-1.0",
+    "/share/man",
+    "/share/vala"
+  ],
+  "modules": [
+    {
+      "name": "delve",
+      "buildsystem": "simple",
+      "build-options": {
+        "append-path": "/usr/lib/sdk/rust-stable/bin",
+        "env": {
+          "CARGO_HOME": "/run/build/delve/cargo",
+          "CARGO_NET_OFFLINE": "true"
+        }
+      },
+      "build-commands": [
+        "cargo --offline fetch --locked --manifest-path Cargo.toml",
+        "cargo build --release --locked --offline",
+        "install -Dm755 target/release/delve /app/bin/delve",
+        "install -Dm644 packaging/io.github.delve.FileManager.desktop /app/share/applications/io.github.delve.FileManager.desktop",
+        "install -Dm644 packaging/io.github.delve.FileManager.metainfo.xml /app/share/metainfo/io.github.delve.FileManager.metainfo.xml",
+        "install -Dm644 assets/icons/hicolor/scalable/apps/io.github.delve.FileManager.svg /app/share/icons/hicolor/scalable/apps/io.github.delve.FileManager.svg",
+        "for size in 16 24 32 48 64 128 256 512; do install -Dm644 \"assets/icons/hicolor/${size}x${size}/apps/io.github.delve.FileManager.png\" \"/app/share/icons/hicolor/${size}x${size}/apps/io.github.delve.FileManager.png\"; done",
+        "install -Dm644 LICENSE /app/share/licenses/io.github.delve.FileManager/LICENSE",
+        "install -Dm644 assets/icons/COPYING.ADWAITA /app/share/licenses/io.github.delve.FileManager/COPYING.ADWAITA"
+      ],
+      "sources": [
+        {
+          "type": "git",
+          "url": "https://github.com/nirmitAggarwal/delve.git",
+          "tag": "v1.0.2"
+        },
+        "cargo-sources.json"
+      ]
+    }
+  ]
+}

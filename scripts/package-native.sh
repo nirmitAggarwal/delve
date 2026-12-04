@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Build native packages (.deb, .rpm, .pkg.tar.zst) from the release tarball.
+# Build RPM and Arch packages from the release tarball.
 #
-# The release tarball is the single source of truth: it contains the stripped
-# binary, desktop entry, AppStream metadata, application icons, bundled icon
-# theme and documentation. Packages are assembled from that layout, so this
-# script never needs the source tree, Cargo, or a compiler.
+# The Debian package is not built here: .deb files are produced by
+# `scripts/build-deb.sh`, which compiles the Cargo app and writes a Debian
+# policy-compliant package. Keeping one .deb builder avoids two packages that
+# disagree about dependencies or layout.
+#
+# The release tarball is the single source of truth for the remaining formats:
+# it contains the stripped binary, desktop entry, AppStream metadata,
+# application icons, bundled icon theme and documentation. Packages are
+# assembled from that layout, so this script never needs Cargo or a compiler.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,16 +28,16 @@ VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n1)"
 ARCH_RAW="${ARCH:-$(uname -m)}"
 case "$ARCH_RAW" in
   x86_64|amd64)
-    DEB_ARCH="amd64"; RPM_ARCH="x86_64" ;;
+    RPM_ARCH="x86_64" ;;
   aarch64|arm64)
-    DEB_ARCH="arm64"; RPM_ARCH="aarch64" ;;
+    RPM_ARCH="aarch64" ;;
   armv7l|armv7hl)
-    DEB_ARCH="armhf"; RPM_ARCH="armv7hl" ;;
+    RPM_ARCH="armv7hl" ;;
   i686|i386)
-    DEB_ARCH="i386"; RPM_ARCH="i686" ;;
+    RPM_ARCH="i686" ;;
   *)
     warn "Unknown architecture '$ARCH_RAW'; using it verbatim."
-    DEB_ARCH="$ARCH_RAW"; RPM_ARCH="$ARCH_RAW" ;;
+    RPM_ARCH="$ARCH_RAW" ;;
 esac
 
 NAME="delve-${VERSION}-linux-${ARCH_RAW}"
@@ -58,88 +63,7 @@ SRC="$WORK/$NAME"
 
 mkdir -p "$DIST"
 
-install_common_tree() {
-  # $1: package root. Populates /usr for one native package.
-  local root="$1"
-  mkdir -p "$root/usr/bin" "$root/usr/share/applications" \
-    "$root/usr/share/metainfo" "$root/usr/share/icons" \
-    "$root/usr/share/doc/$PKG_NAME" "$root/usr/share/licenses/$PKG_NAME"
-  install -m 0755 "$SRC/delve" "$root/usr/bin/delve"
-  cp -a "$SRC/share/applications/." "$root/usr/share/applications/"
-  cp -a "$SRC/share/metainfo/." "$root/usr/share/metainfo/"
-  cp -a "$SRC/share/icons/." "$root/usr/share/icons/"
-  cp -a "$SRC/docs/." "$root/usr/share/doc/$PKG_NAME/"
-  install -m 0644 "$SRC/LICENSE" "$root/usr/share/doc/$PKG_NAME/LICENSE"
-  install -m 0644 "$SRC/README.md" "$root/usr/share/doc/$PKG_NAME/README.md"
-  install -m 0644 "$SRC/CHANGELOG.md" "$root/usr/share/doc/$PKG_NAME/CHANGELOG.md"
-  if [[ -d "$SRC/share/licenses/delve" ]]; then
-    cp -a "$SRC/share/licenses/delve/." "$root/usr/share/licenses/$PKG_NAME/"
-  fi
-}
 
-cache_postinst=$(cat <<'POSTINST'
-#!/bin/sh
-set -e
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
-  gtk-update-icon-cache -q -t -f /usr/share/icons/Delve >/dev/null 2>&1 || true
-fi
-if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
-fi
-exit 0
-POSTINST
-)
-
-cache_postrm=$(cat <<'POSTRM'
-#!/bin/sh
-set -e
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
-  gtk-update-icon-cache -q -t -f /usr/share/icons/Delve >/dev/null 2>&1 || true
-fi
-if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
-fi
-exit 0
-POSTRM
-)
-
-build_deb() {
-  if ! command -v dpkg-deb >/dev/null 2>&1; then
-    warn "dpkg-deb not found; skipping the Debian package."
-    return 0
-  fi
-  echo "==> Building Debian package"
-  local root="$WORK/deb"
-  install_common_tree "$root"
-  mkdir -p "$root/DEBIAN"
-  local installed_kb
-  installed_kb="$(du -sk "$root/usr" | cut -f1)"
-
-  cat > "$root/DEBIAN/control" <<CTRL
-Package: $PKG_NAME
-Version: $VERSION
-Section: utils
-Priority: optional
-Architecture: $DEB_ARCH
-Depends: libgtk-4-1 (>= 4.10)
-Installed-Size: $installed_kb
-Maintainer: $MAINTAINER
-Description: A fast, adaptable Linux file manager
- Delve is a distribution-neutral GTK4 file manager built for everyday file
- work. It combines five folder views, independent tabs, real file operations,
- archive support, tags, previews, and reusable command sets in one native
- Linux application.
-CTRL
-  printf '%s\n' "$cache_postinst" > "$root/DEBIAN/postinst"
-  printf '%s\n' "$cache_postrm" > "$root/DEBIAN/postrm"
-  chmod 0755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
-
-  local out="$DIST/${PKG_NAME}_${VERSION}_${DEB_ARCH}.deb"
-  dpkg-deb --root-owner-group --build "$root" "$out" >/dev/null
-  echo "    $out"
-}
 
 build_rpm() {
   if ! command -v rpmbuild >/dev/null 2>&1; then
@@ -245,16 +169,16 @@ PKGBUILD
   echo "    $(find "$DIST" -maxdepth 1 -name "$PKG_NAME-$VERSION-1-*.pkg.tar.zst" -print -quit)"
 }
 
-build_deb
 build_rpm
 build_arch
 
 echo
 echo "Native packages in $DIST:"
 shopt -s nullglob
-artifacts=("$DIST"/*.deb "$DIST"/*.rpm "$DIST"/*.pkg.tar.zst)
+artifacts=("$DIST"/*.rpm "$DIST"/*.pkg.tar.zst)
 if [[ ${#artifacts[@]} -eq 0 ]]; then
-  echo "  (none built; install dpkg-deb, rpm-build, or pacman)"
+  echo "  (none built; install rpm-build or pacman)"
+  echo "  The Debian package is built by scripts/build-deb.sh."
 else
   ls -lh "${artifacts[@]}"
 fi

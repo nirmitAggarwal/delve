@@ -1,9 +1,9 @@
 Name: delve
-Version: 1.0.1
+Version: 1.0.2
 Release: 1%{?dist}
 Summary: A fast, adaptable Linux file manager
 License: MIT
-URL: https://github.com/io.github/delve/delve
+URL: https://github.com/nirmitAggarwal/delve
 
 Source0: %{name}-%{version}.tar.gz
 Source1: %{name}.desktop
@@ -51,6 +51,12 @@ install -Dm644 %{SOURCE2} $RPM_BUILD_ROOT/usr/share/metainfo/%{name}.appdata.xml
 /usr/share/icons/Delve/
 
 %changelog
+* Sat Dec 05 2026 - Version 1.0.2
+- Right-click menus open everywhere in the window; tall menus scroll near the
+  vertical centre instead of failing to appear.
+- Font previews render in the selected font file's own typeface.
+- Flatpak bundle and scripted Debian package added to the release pipeline.
+
 * Thu Nov 28 2026 - Version 1.0.1
 - Initial package release with responsive Icon view selection and distro packages.
 - Right-clicking anywhere in the Icon view canvas opens the folder menu.

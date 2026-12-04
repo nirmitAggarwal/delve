@@ -7,7 +7,9 @@ uninstall scripts. No package manager, network connection, icon package, or
 desktop-specific integration is required after download.
 
 The application is built for Linux and GTK4. It runs on Wayland and X11 through
-GTK's normal backends.
+GTK's normal backends. For a per-distribution support matrix, including which
+artifact to use and the required GTK version, see
+[Supported Linux distributions](supported-distributions.md).
 
 ## Requirements
 
@@ -15,7 +17,7 @@ GTK's normal backends.
 
 - A 64-bit Linux system matching the release architecture (the filename says
   `linux-x86_64`, `linux-aarch64`, and so on).
-- GTK 4.10 or newer.
+- GTK 4.10 or newer, **or** Flatpak, which supplies its own GTK.
 - A working XDG desktop session. Delve does not require GNOME, KDE, a specific
   compositor, DMS, or a shell extension.
 - `glibc` compatible with the build host. A binary built on a newer distribution
@@ -65,8 +67,8 @@ extract:
 
 ```sh
 sha256sum -c SHA256SUMS
-tar -xzf delve-1.0.1-linux-x86_64.tar.gz
-cd delve-1.0.1-linux-x86_64
+tar -xzf delve-1.0.2-linux-x86_64.tar.gz
+cd delve-1.0.2-linux-x86_64
 ```
 
 The checksum file must list the exact tarball name. If it does not, download both
@@ -206,28 +208,59 @@ cargo run -- ~/Downloads
 
 ## Native packages
 
-Release 1.0.1 ships native packages in addition to the tarball. They declare
+Release 1.0.2 ships native packages in addition to the tarball. They declare
 their runtime dependencies, so the package manager installs GTK 4.10+ for you,
 and they include the complete bundled Delve icon theme, so no separate icon
 package is required.
 
 | Distribution | Package file |
 | --- | --- |
-| Debian / Ubuntu | `delve_1.0.1_amd64.deb` |
-| Fedora / RHEL | `delve-1.0.1-1.x86_64.rpm` |
-| Arch Linux | `delve-1.0.1-1-x86_64.pkg.tar.zst` |
+| Debian / Ubuntu | `delve_1.0.2_amd64.deb` |
+| Fedora / RHEL | `delve-1.0.2-1.x86_64.rpm` |
+| Arch Linux | `delve-1.0.2-1-x86_64.pkg.tar.zst` |
 
 ```sh
-sudo dpkg -i delve_1.0.1_amd64.deb
-sudo dnf install ./delve-1.0.1-1.x86_64.rpm
-sudo pacman -U ./delve-1.0.1-1-x86_64.pkg.tar.zst
+sudo dpkg -i delve_1.0.2_amd64.deb
+sudo dnf install ./delve-1.0.2-1.x86_64.rpm
+sudo pacman -U ./delve-1.0.2-1-x86_64.pkg.tar.zst
 ```
 
 The package's post-install script refreshes the desktop database and icon
 caches. Users can still switch the icon theme in **Settings → Icons & theme**.
 
-To build the packages yourself from a release tarball, see
-`docs/build-and-release.md` and `packaging/README.md`.
+The Debian package is built from source by `scripts/build-deb.sh`; the RPM and
+Arch packages are assembled from the release tarball. See
+[Build and release](build-and-release.md#the-debian-package).
+
+## Flatpak
+
+Every release ships a Flatpak bundle built against `org.gnome.Platform`. It
+carries its own GTK, so it runs on any distribution with Flatpak installed,
+including Debian 12, Ubuntu 22.04, RHEL 9, and NixOS, where the system GTK is
+too old or the filesystem layout does not match the tarball installer.
+
+```sh
+flatpak install --user ./delve_1.0.2_x86_64.flatpak
+flatpak run io.github.delve.FileManager
+```
+
+If your distribution does not have the Flathub remote configured, add it once:
+
+```sh
+flatpak remote-add --user --if-not-exists flathub \
+  https://dl.flathub.org/repo/flathub.flatpakrepo
+```
+
+The Flatpak build declares the permissions a file manager needs: host
+filesystem access, network access for the optional LocalSend panel, and UDisks2
+for mounting removable media. Two things do not work inside the sandbox:
+
+- **Open Terminal Here** and folder command sets cannot launch host programs.
+- Custom commands that execute binaries outside the runtime will fail.
+
+Everything else, including the embedded icon theme, works the same as the
+native package. See [Flatpak packaging](../packaging/flatpak/README.md) for the
+manifest, sandbox permissions, and how the bundle is built.
 
 ## Uninstall
 

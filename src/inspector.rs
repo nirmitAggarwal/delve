@@ -574,6 +574,9 @@ impl Inspector {
                 style,
                 detail,
             } => {
+                // The worker registered the file with fontconfig; Pango has to
+                // re-read it before the family can be matched.
+                stage.refresh_fonts();
                 stage.show_font(&family, &style);
                 stage.set_caption(&detail);
             }
@@ -763,6 +766,12 @@ impl PreviewStage {
         self.set_badge("");
         self.progress.set_visible(false);
         self.finish_loading();
+    }
+
+    /// Re-read fontconfig so a font file registered by the preview worker is
+    /// visible to Pango before its specimen is drawn.
+    fn refresh_fonts(&self) {
+        crate::preview::refresh_font_map(self.stage.upcast_ref());
     }
 
     fn show_font(&self, family: &str, style: &str) {

@@ -17,7 +17,7 @@ It is distribution-neutral. Delve does not depend on GNOME, KDE, Hyprland, DMS,
 a particular icon pack, terminal, or desktop shell CSS. It needs GTK 4.10 or
 newer and a normal XDG desktop.
 
-**Current release: 1.0.1.** The interface icons are bundled inside the binary,
+**Current release: 1.0.2.** The interface icons are bundled inside the binary,
 so Delve works offline and on minimal systems without an icon package.
 
 ## Install
@@ -27,8 +27,8 @@ checksum, then install:
 
 ```sh
 sha256sum -c SHA256SUMS
-tar -xzf delve-1.0.1-linux-x86_64.tar.gz
-cd delve-1.0.1-linux-x86_64
+tar -xzf delve-1.0.2-linux-x86_64.tar.gz
+cd delve-1.0.2-linux-x86_64
 
 sudo ./install.sh          # system-wide, /usr/local
 ./install.sh --user        # per-user, ~/.local
@@ -42,17 +42,28 @@ uninstalling, and troubleshooting.
 
 ### Native packages
 
-Release 1.0.1 also ships native packages that pull in GTK 4.10+ and include the
+Release 1.0.2 also ships native packages that pull in GTK 4.10+ and include the
 complete bundled icon theme, so no separate icon package is needed:
 
 ```sh
-sudo dpkg -i delve_1.0.1_amd64.deb          # Debian / Ubuntu
-sudo dnf install ./delve-1.0.1-1.x86_64.rpm  # Fedora / RHEL
-sudo pacman -U ./delve-1.0.1-1-x86_64.pkg.tar.zst  # Arch Linux
+sudo apt install ./delve_1.0.2_amd64.deb            # Debian / Ubuntu
+sudo dnf install ./delve-1.0.2-1.x86_64.rpm          # Fedora / RHEL
+sudo pacman -U ./delve-1.0.2-1-x86_64.pkg.tar.zst    # Arch Linux
 ```
 
-See [Install on Linux](docs/install-linux.md) for the full dependency list and
-how to build them from the release tarball.
+### Flatpak
+
+Every release also ships a Flatpak bundle that carries its own GTK, so it works
+on any distribution with Flatpak installed, including older releases:
+
+```sh
+flatpak install --user ./delve_1.0.2_x86_64.flatpak
+flatpak run io.github.delve.FileManager
+```
+
+See [Supported Linux distributions](docs/supported-distributions.md) for the
+full support matrix, GTK and glibc baselines, and which artifact to use on your
+distribution. [Install on Linux](docs/install-linux.md) has the details.
 
 ### Build from source
 
@@ -85,8 +96,9 @@ Run without installing:
 | --- | --- |
 | [Documentation index](docs/README.md) | The full documentation map and requirements. |
 | [User guide](docs/user-guide.md) | Views, tabs, operations, tags, archives, settings, storage, and every default shortcut. |
-| [Install on Linux](docs/install-linux.md) | Tarball, source, per-user and system installs, verification, and removal. |
-| [Build and release](docs/build-and-release.md) | Toolchain, release builds, metadata validation, packaging, and the release checklist. |
+| [Install on Linux](docs/install-linux.md) | Tarball, native packages, Flatpak, source, per-user and system installs, verification, and removal. |
+| [Supported Linux distributions](docs/supported-distributions.md) | Support tiers, GTK/glibc requirements, and the distribution matrix. |
+| [Build and release](docs/build-and-release.md) | Toolchain, release builds, `.deb` and Flatpak packaging, GitHub publishing, and the release checklist. |
 | [Support](docs/support.md) | Diagnostics, logs, recovery, common problems, and report templates. |
 | [Folder commands](docs/folder-commands.md) | Legacy command sets: scopes, argv rules, execution modes, quick slots, and safety. |
 | [Commands & workflow automation](docs/automation.md) | Command library and visual Workflow Studio: scopes, DAG execution, live status, storage, safety, and testing. |

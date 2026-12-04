@@ -1,13 +1,14 @@
 # Delve documentation
 
 Delve is a GTK4 file manager for Linux written in Rust. This directory contains
-the complete documentation set for version 1.0.1.
+the complete documentation set for version 1.0.2.
 
 | Guide | What it covers |
 | --- | --- |
 | [User guide](user-guide.md) | Every view, operation, setting, and default keyboard shortcut. |
-| [Install on Linux](install-linux.md) | Prebuilt tarballs, per-user and system installs, source builds, and uninstalling. |
-| [Build and release](build-and-release.md) | Developer setup, release builds, versioning, metadata checks, and producing a tarball. |
+| [Install on Linux](install-linux.md) | Prebuilt tarballs, native packages, Flatpak, per-user and system installs, source builds, and uninstalling. |
+| [Supported Linux distributions](supported-distributions.md) | Support tiers, GTK and glibc requirements, and the full distribution matrix. |
+| [Build and release](build-and-release.md) | Developer setup, release builds, `.deb` and Flatpak packaging, GitHub publishing, and the release checklist. |
 | [Support](support.md) | Diagnostics, log files, recovery, common problems, and what information to include in a report. |
 | [Folder commands](folder-commands.md) | Legacy command sets: scopes, argv rules, placeholders, execution modes, quick slots, and safety. |
 | [Commands & workflow automation](automation.md) | The command library and Workflow Studio: scopes, DAG execution, live status, storage, safety, and the full test checklist. |
@@ -25,7 +26,8 @@ Project-level files:
 
 - Linux with a working XDG desktop and a display server supported by GTK4
   (Wayland or X11).
-- GTK 4.10 or newer at runtime.
+- GTK 4.10 or newer at runtime, or the Flatpak bundle, which carries its own
+  GTK. See [supported distributions](supported-distributions.md).
 - Rust 1.80 or newer and the GTK development headers only when building from
   source.
 - No network connection is required. Delve bundles its interface icons in the

@@ -1,6 +1,6 @@
 # Delve user guide
 
-This guide describes Delve 1.0.1. It covers the interface, file operations,
+This guide describes Delve 1.0.2. It covers the interface, file operations,
 views, command sets, themes, settings, keyboard shortcuts, and the files Delve
 writes on disk.
 
@@ -13,7 +13,7 @@ delve ~/notes.txt     # open the containing folder
 ```
 
 Delve accepts a folder or file path as its startup argument. If the path is a
-file, the containing folder opens. There is no option parser in 1.0.1, so use a
+file, the containing folder opens. There is no option parser in 1.0.2, so use a
 path as the only argument.
 
 Delve uses a single application instance. Launching it again presents the
@@ -471,7 +471,7 @@ does not remove your settings, tags, themes, or caches.
 - Reduced-motion desktop settings are respected by GTK's transitions; Delve does
   not add its own animation loop.
 
-## Known limitations in 1.0.1
+## Known limitations in 1.0.2
 
 - LocalSend receiving and TLS certificate pinning are not implemented.
 - Video and PDF previews show file-type icons rather than decoded frames.

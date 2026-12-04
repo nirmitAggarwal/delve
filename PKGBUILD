@@ -1,14 +1,14 @@
 # Maintainer: Delve contributors <noreply@codebuff.com>
 pkgname=delve
-pkgver=1.0.1
+pkgver=1.0.2
 pkgrel=1
 pkgdesc="A fast, adaptable Linux file manager built for everyday file work"
 arch=('x86_64' 'aarch64')
-url="https://github.com/io.github/delve/delve"
+url="https://github.com/nirmitAggarwal/delve"
 license=('MIT')
 depends=('gtk4' 'glib2' 'cairo' 'pango' 'libxkbcommon' 'libcolord-gtk' 'json-glib' 'libzip' 'libarchive')
 makedepends=('cargo' 'rustup' 'pkg-config' 'glib2-devel')
-source=("delve-1.0.1.tar.gz::https://github.com/io.github/delve/delve/archive/refs/tags/1.0.1.tar.gz"
+source=("delve-1.0.2.tar.gz::https://github.com/nirmitAggarwal/delve/archive/refs/tags/v1.0.2.tar.gz"
         "delve.desktop"
         "delve.appdata.xml")
 sha256sums=('SKIP'

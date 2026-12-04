@@ -1933,7 +1933,7 @@ impl App {
                     a.load(tab.id);
                 }
             }));
-            popover.set_child(Some(&list));
+            popover.set_child(Some(&menu_scroller(anchor, &list, y)));
             popover.popup();
             return;
         }
@@ -2181,7 +2181,7 @@ impl App {
                 }
             }));
         }
-        popover.set_child(Some(&list));
+        popover.set_child(Some(&menu_scroller(anchor, &list, y)));
         popover.popup();
     }
 
@@ -2367,7 +2367,7 @@ impl App {
             list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             add("Eject safely", None, Box::new(move |a| a.eject_volume(&mount_point)));
         }
-        popover.set_child(Some(&list));
+        popover.set_child(Some(&menu_scroller(anchor, &list, y)));
         popover.popup();
     }
 
@@ -2437,9 +2437,46 @@ impl App {
         add("Refresh dashboard", Some("F5"), Box::new(|a| a.refresh_home_dashboard()));
         list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         add("Settings", None, Box::new(|a| a.open_settings(None)));
-        popover.set_child(Some(&list));
+        popover.set_child(Some(&menu_scroller(anchor, &list, y)));
         popover.popup();
     }
+}
+
+/// Wrap a context menu in a scroller capped to the space the menu has to open
+/// in. GTK will not map a popover that cannot fit, so a tall menu (the file
+/// menu is one) used to silently fail to open for every right-click in a band
+/// around the window's vertical centre, where the menu fits neither above nor
+/// below the pointer. `y` is the click's offset inside `anchor`, so the cap
+/// follows the side with more room and the menu stays fully on screen.
+fn menu_scroller(
+    anchor: &impl IsA<gtk::Widget>,
+    list: &gtk::Box,
+    y: f64,
+) -> gtk::ScrolledWindow {
+    const MARGIN: i32 = 24;
+    let max_height = anchor
+        .as_ref()
+        .root()
+        .and_then(|root| root.downcast::<gtk::Window>().ok())
+        .filter(|window| window.height() > 0)
+        .and_then(|window| {
+            let origin = anchor
+                .as_ref()
+                .compute_point(&window, &gtk::graphene::Point::new(0.0, 0.0))?;
+            let click_y = origin.y() as i32 + y as i32;
+            let above = click_y - MARGIN;
+            let below = window.height() - click_y - MARGIN;
+            Some(above.max(below).max(180))
+        })
+        .unwrap_or(480);
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .max_content_height(max_height)
+        .child(list)
+        .build()
 }
 
 fn context_icon(label: &str) -> Option<&'static str> {

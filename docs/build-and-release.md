@@ -1,8 +1,10 @@
 # Build and release Delve
 
 This guide is for developers producing a checked, installable Delve release. It
-covers the toolchain, local builds, versioning, metadata validation, the release
-tarball, and the checks that must pass before publishing.
+covers the toolchain, versioning, the release tarball, the Debian package, the
+Flatpak bundle, the RPM and Arch packages, checksums, and publishing to GitHub.
+For which distributions each artifact supports, see
+[Supported Linux distributions](supported-distributions.md).
 
 ## Toolchain
 
@@ -14,34 +16,42 @@ Delve is a Rust 2021 project using GTK4 through the `gtk4` crate. It requires:
 | GTK 4.10 development headers | `gtk4` crate build dependency. |
 | `pkg-config` | Finds GTK and GLib. |
 | `glib-compile-resources` | `build.rs` compiles `assets/icons` into the binary. |
+| `dpkg-deb` | Builds the Debian package. |
+| `dpkg-shlibdeps` (dpkg-dev) | Computes the Debian package's runtime dependencies. |
 | `desktop-file-validate` | Validates the desktop entry. |
 | `appstreamcli` | Validates AppStream metadata. |
-| `rsvg-convert` | Optional; regenerates PNG application icons. |
+| `rsvg-convert` | Regenerates PNG application icons. |
 | `sha256sum` | Release checksums. |
+| `flatpak`, `flatpak-builder` | Optional; builds the Flatpak bundle. |
+| `rpmbuild` | Optional; builds the RPM package. |
+| `makepkg` | Optional; builds the Arch package. |
 
 Debian / Ubuntu:
 
 ```sh
 sudo apt install build-essential pkg-config libgtk-4-dev libglib2.0-dev-bin \
-  desktop-file-utils appstream librsvg2-bin
+  dpkg-dev desktop-file-utils appstream librsvg2-bin flatpak flatpak-builder
 ```
 
 Fedora:
 
 ```sh
 sudo dnf install gcc gcc-c++ make pkgconf-pkg-config gtk4-devel glib2-devel \
-  desktop-file-utils appstream librsvg2-tools
+  dpkg-dev desktop-file-utils appstream librsvg2-tools flatpak flatpak-builder
 ```
 
 Arch Linux:
 
 ```sh
-sudo pacman -S base-devel pkgconf gtk4 glib2 desktop-file-utils appstream librsvg
+sudo pacman -S base-devel pkgconf gtk4 glib2 dpkg desktop-file-utils appstream librsvg flatpak flatpak-builder
 ```
 
 The build reads all icon assets from the checkout. It does not download
 anything. The release binary embeds the icon theme as a GResource, so the build
 works fully offline once the Rust toolchain and system packages are present.
+The Flatpak build is the one exception: Cargo builds offline from
+`packaging/flatpak/cargo-sources.json`, but `flatpak-builder` downloads the
+runtime and SDK the first time.
 
 ## Get the source
 
@@ -76,8 +86,8 @@ cargo check
 cargo build --message-format short
 ```
 
-There is no automated test suite in 1.0.1. Do not claim a test suite exists.
-Manual runtime verification is part of the release checklist below.
+There is no automated test suite. Do not claim a test suite exists. Manual
+runtime verification is part of the release checklist below.
 
 ## Release build
 
@@ -90,15 +100,10 @@ cargo build --release --locked
 The release profile uses `opt-level = 2`, thin LTO, and symbol stripping. The
 result is `target/release/delve`.
 
-The build embeds:
-
-- every file under `assets/icons/Delve/`
-- every file under `assets/icons/hicolor/`
-- `assets/delve.svg`
-- the bundled icon index and licensing notice
-
-The generated manifest and GResource live in Cargo's `OUT_DIR`; they are build
-artifacts, not source files. Changing an icon or `build.rs` triggers a rebuild.
+The build embeds every file under `assets/icons/Delve/`,
+`assets/icons/hicolor/`, and `assets/delve.svg`, plus the bundled icon index and
+licensing notice. The generated manifest and GResource live in Cargo's
+`OUT_DIR`; they are build artifacts, not source files.
 
 To regenerate application icons after changing the logo:
 
@@ -107,8 +112,8 @@ To regenerate application icons after changing the logo:
 cargo build --release --locked
 ```
 
-The icon script uses `assets/delve.svg`, writes PNGs at 16, 24, 32, 48, 64,
-128, 256, and 512 pixels, and updates the scalable application icon. Review
+The icon script uses `assets/delve.svg` and writes PNGs at 16, 24, 32, 48, 64,
+128, 256, and 512 pixels, plus the scalable icon. Review
 `assets/icons/README.md` before changing the bundled theme or its licensing.
 
 ## Versioning
@@ -121,6 +126,23 @@ Delve uses semantic versioning. A release changes:
 3. The new release entry in `packaging/io.github.delve.FileManager.metainfo.xml`
    (`version` and `date`).
 4. A new heading in `CHANGELOG.md`.
+5. `pkgver` in `PKGBUILD` and `Version` in `delve.spec`.
+6. The `tag` of the git source in
+   `packaging/flatpak/io.github.delve.FileManager.json` (for example `v1.0.2`).
+
+After changing `Cargo.lock`, regenerate the Flatpak Cargo sources:
+
+```sh
+python3 -m venv /tmp/flatpak-cargo
+/tmp/flatpak-cargo/bin/pip install aiohttp tomlkit
+curl -fsSL -o /tmp/flatpak-cargo-generator.py \
+  https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+/tmp/flatpak-cargo/bin/python /tmp/flatpak-cargo-generator.py \
+  Cargo.lock -o packaging/flatpak/cargo-sources.json
+```
+
+Commit the regenerated `cargo-sources.json`. A stale file fails the offline
+Flatpak build, which is the intended signal.
 
 Keep the AppStream release date in ISO `YYYY-MM-DD` form and make it the actual
 release date, not the date the code was written.
@@ -134,12 +156,13 @@ changes, update all of these together:
 - `src/app.rs` window icon name
 - desktop file name and `Icon=`
 - AppStream `<id>` and launchable
+- the Flatpak manifest `id` and file names, and `finish-args` if needed
 - install, uninstall, and package scripts
 - icon file names
 
 Do not change the application ID after publishing without providing a migration
-path; desktop environments key application identity, notifications, and icon
-lookups to it.
+path; desktop environments key application identity, notifications, icon
+lookups, and Flatpak upgrades to it.
 
 ## Validate metadata
 
@@ -148,98 +171,165 @@ desktop-file-validate packaging/io.github.delve.FileManager.desktop
 appstreamcli validate --no-net packaging/io.github.delve.FileManager.metainfo.xml
 ```
 
-`desktop-file-validate` must exit 0. The current entry produces only an optional
-category hint; the required categories are present.
+Both must exit 0. `desktop-file-validate` emits only an optional category hint;
+the required categories are present. The AppStream file declares its homepage
+and bug tracker, so `appstreamcli` should report a successful validation. Do not
+replace the homepage with a dead link.
 
-`appstreamcli` currently reports one warning for a missing public project
-homepage URL. If the project has a canonical public URL, add it to the
-metainfo:
+## Release artifacts
 
-```xml
-<url type="homepage">https://github.com/OWNER/REPO</url>
-```
+A release produces these files in `dist/`:
 
-Then validate again with no warnings. Do not invent or ship a dead homepage
-link. The packaged desktop application still installs and launches with the
-warning present.
+| Artifact | Built by | Covers |
+| --- | --- | --- |
+| `delve-<version>-linux-<arch>.tar.gz` | `scripts/package-release.sh` | Any distribution with GTK 4.10+ and a matching glibc. |
+| `delve_<version>_<debarch>.deb` | `scripts/build-deb.sh` | Debian 13, Ubuntu 24.04+, Mint 22+, Pop!_OS 24.04. |
+| `delve-<version>-1-<arch>.pkg.tar.zst` | `scripts/package-native.sh` | Arch, Manjaro, EndeavourOS. |
+| `delve-<version>-1.<arch>.rpm` | `scripts/package-native.sh` | Fedora 40+, RHEL 10+, CentOS Stream 10, openSUSE. |
+| `delve_<version>_<arch>.flatpak` | `scripts/build-flatpak.sh` | Any Flatpak host, independent of system GTK/glibc. |
+| `SHA256SUMS` | `scripts/write-checksums.sh` | Every artifact above. |
 
-## Produce the release tarball
-
-```sh
-./scripts/package-release.sh
-```
-
-The script validates the metadata, builds with `--locked`, stages the release,
-and writes:
-
-```text
-dist/delve-1.0.1-linux-x86_64.tar.gz
-dist/SHA256SUMS
-```
-
-The tarball contains:
-
-```text
-delve-1.0.1-linux-x86_64/
-├── delve
-├── install.sh
-├── uninstall.sh
-├── README.md
-├── CHANGELOG.md
-├── LICENSE
-├── docs/
-├── assets/
-│   ├── delve.svg
-│   └── icons/
-│       ├── README.md
-│       └── COPYING.ADWAITA
-├── share/applications/io.github.delve.FileManager.desktop
-├── share/metainfo/io.github.delve.FileManager.metainfo.xml
-├── share/icons/hicolor/...
-├── share/icons/Delve/...
-└── share/licenses/delve/COPYING.ADWAITA
-```
-
-The binary is already stripped and does not depend on the source tree at
-runtime. The installed copy of the icon theme is for desktop integration; the
-running application uses the embedded copy.
-
-Build for the target architecture on that architecture, or set `ARCH` only when
-the artifact genuinely matches it. Cross-compilation is not configured. The
-tarball name must not claim an architecture the binary was not built for.
-
-## Native packages
-
-The release tarball is the only input native packaging needs. Build every
-package the host can produce from it with one command:
+One command builds all of them:
 
 ```sh
 ./scripts/release.sh
 ```
 
-That runs `package-release.sh` and then `package-native.sh`, writing the
-following into `dist/`:
+Artifacts whose optional toolchain is missing are skipped with a warning; the
+script fails only when a required build step fails. `SKIP_FLATPAK=1` skips the
+Flatpak bundle explicitly.
 
-```text
-delve-1.0.1-linux-x86_64.tar.gz
-delve_1.0.1_amd64.deb
-delve-1.0.1-1.x86_64.rpm
-delve-1.0.1-1-x86_64.pkg.tar.zst
-SHA256SUMS
+## The Debian package
+
+`scripts/build-deb.sh` is the only `.deb` builder. It compiles the Cargo app,
+then assembles a Debian policy-compliant package:
+
+- `/usr/bin/delve`
+- `/usr/share/applications/io.github.delve.FileManager.desktop`
+- `/usr/share/metainfo/io.github.delve.FileManager.metainfo.xml`
+- `/usr/share/icons/hicolor/...` and `/usr/share/icons/Delve/...`
+- `/usr/share/doc/delve/{README.md,CHANGELOG.md,copyright,changelog.Debian.gz}`,
+  with the documentation set under `docs/`
+- `/usr/share/licenses/delve/COPYING.ADWAITA`
+- `DEBIAN/control`, `md5sums`, `postinst`, and `postrm`
+
+```sh
+./scripts/build-deb.sh              # cargo build --release --locked, then dpkg-deb
+./scripts/build-deb.sh --no-build   # package an existing target/release/delve
+./scripts/build-deb.sh --output DIR # write the package elsewhere
 ```
 
-`package-native.sh` reads the version from `Cargo.toml`, maps the host
-architecture to Debian/RPM names, and assembles each package from the tarball
-layout (`usr/bin`, `usr/share/applications`, `usr/share/metainfo`,
-`usr/share/icons`, `usr/share/doc`, `usr/share/licenses`). It does not compile
-anything, so it works on a machine with only the packaging tool installed.
-Missing tools are reported as warnings and that format is skipped; the script
-still succeeds for the formats it could build. If the tarball is absent it is
-built automatically first, and `TARBALL=/path/to/archive.tar.gz` overrides the
-input.
+Two details matter for compatibility:
 
-Run a package build on the architecture it targets. Do not rename a package to
-claim a different architecture than the binary it contains.
+- **Dependencies are computed with `dpkg-shlibdeps`,** so the package declares
+  the libraries the binary actually links. The GTK requirement is then pinned to
+  `libgtk-4-1 (>= 4.10)`, because the crate is compiled with only the `v4_10`
+  feature and never uses newer symbols, even when built against a newer GTK.
+- **The glibc floor is inherited from the build host.** Official packages are
+  built in CI on Ubuntu 24.04, so they require glibc 2.39. A package built
+  locally on a newer distribution will require that distribution's glibc; do not
+  upload such a package as an official artifact. CI is the canonical source of
+  released `.deb` files.
+
+The package refreshes the desktop database and icon caches in `postinst` and
+`postrm` when the tools are installed. Install it with:
+
+```sh
+sudo apt install ./dist/delve_1.0.2_amd64.deb
+```
+
+## Flatpak
+
+The release manifest is
+`packaging/flatpak/io.github.delve.FileManager.json`, targeting the current
+`org.gnome.Platform` runtime and the matching
+`org.freedesktop.Sdk.Extension.rust-stable`. The committed manifest builds the
+tagged git commit and uses `cargo-sources.json` for an offline Cargo build.
+
+Build a bundle from the working tree, including uncommitted changes:
+
+```sh
+./scripts/build-flatpak.sh
+flatpak install --user ./dist/delve_1.0.2_x86_64.flatpak
+flatpak run io.github.delve.FileManager
+```
+
+The script stages the checkout, rewrites the manifest's git source to that
+staging directory, and exports a `.flatpak` bundle. It needs `flatpak`,
+`flatpak-builder`, the Flathub remote, and network access for the runtime and
+SDK. Cargo itself stays offline.
+
+Flatpak specifics that regularly trip people up:
+
+- `runtime-version` must be a branch that exists on Flathub, and the Rust SDK
+  extension branch must match it.
+- `CARGO_HOME` must be `/run/build/delve/cargo`; the module is named `delve`.
+- The sandbox cannot launch host terminals or arbitrary host binaries. Document
+  any new sandbox permission in `packaging/flatpak/README.md` and in
+  [Install on Linux](install-linux.md#flatpak).
+- Flathub builds from its own copy of the manifest. Publishing there is a manual
+  pull request; see `packaging/flatpak/README.md`.
+
+## RPM and Arch packages
+
+`scripts/package-native.sh` builds the RPM and Arch packages from the release
+tarball. It does not compile anything; if the tarball is missing it is built
+first. `TARBALL=/path/to/archive.tar.gz` overrides the input.
+
+```sh
+./scripts/package-native.sh
+```
+
+Missing `rpmbuild` or `makepkg` is a warning, not a failure. `makepkg` refuses
+to run as root, so build the Arch package as a normal user. Run a package build
+on the architecture it targets; do not rename a package to claim a different
+architecture than the binary it contains.
+
+## Publishing to GitHub
+
+There are two supported paths. Both create the same release: tag `v<version>`,
+the artifacts, `SHA256SUMS`, and the changelog section as the release body.
+
+### Automatic (tag push)
+
+`.github/workflows/release.yml` runs on any tag matching `v*`:
+
+1. `build-linux` builds the tarball and `.deb` on `x86_64` and `aarch64`.
+2. `build-flatpak` builds the Flatpak bundle on both architectures.
+3. `release` downloads every artifact, writes `SHA256SUMS`, extracts the
+   matching `CHANGELOG.md` section, and publishes the GitHub release.
+
+The workflow fails fast if the tag does not match `Cargo.toml`, so a release
+cannot silently contain the previous version. `workflow_dispatch` runs the build
+jobs without publishing, which is the way to test the pipeline.
+
+Cut a release with:
+
+```sh
+# after version, changelog, metadata, and Flatpak tag are committed and pushed
+git tag -a v1.0.2 -m "Delve 1.0.2"
+git push origin v1.0.2
+```
+
+The tag push is the trigger. Do not rebuild or replace artifacts under the same
+version afterwards.
+
+### Manual (local build and upload)
+
+```sh
+./scripts/release.sh --publish
+```
+
+This builds every artifact the host supports, writes `SHA256SUMS`, and uses the
+GitHub CLI (`gh`) to create or update the release for `v<version>`, uploading
+the tarball, `.deb`, `.rpm`, Arch package, Flatpak bundle, and checksums. It
+creates the tag on GitHub from the current commit if it does not exist. It
+requires `gh auth login` and a clean, committed tree. `--publish` is the only
+path that touches GitHub; without it, `release.sh` is purely local.
+
+Flathub and the AUR are separate distribution channels. A GitHub release does
+not update them automatically; see `packaging/flatpak/README.md` for Flathub and
+push an updated `PKGBUILD` for the AUR.
 
 ## Release checklist
 
@@ -253,8 +343,9 @@ git status --short
 ```
 
 Review the diff. The release must include the intended changes and no generated
-`target/` or `dist/` files. Update `.gitignore` if a new artifact directory was
-introduced.
+`target/`, `dist/`, or `.flatpak-builder/` files. Confirm the version was bumped
+in every place listed under [Versioning](#versioning), including the Flatpak
+manifest tag.
 
 ### 2. Compile
 
@@ -272,8 +363,7 @@ desktop-file-validate packaging/io.github.delve.FileManager.desktop
 appstreamcli validate --no-net packaging/io.github.delve.FileManager.metainfo.xml
 ```
 
-Fix errors. Record any accepted warning, including the missing homepage, in the
-release notes or tracking issue.
+Both must exit 0. Fix errors; do not ship a dead homepage or bug-tracker URL.
 
 ### 4. Verify the bundle contents
 
@@ -284,9 +374,8 @@ test -f assets/icons/Delve/index.theme
 test -f assets/icons/COPYING.ADWAITA
 ```
 
-Expected counts for 1.0.1 are 756 bundled-theme files and 9 application icon
-files. If you intentionally change the theme, update these counts and the notes
-in `assets/icons/README.md`.
+If you intentionally change the theme, update these counts and the notes in
+`assets/icons/README.md`.
 
 ### 5. Test a staged install
 
@@ -301,14 +390,13 @@ test -f /tmp/delve-stage/usr/share/doc/delve/README.md
 test -f /tmp/delve-stage/usr/share/licenses/delve/COPYING.ADWAITA
 ```
 
-Then remove the staged tree with `./scripts/uninstall.sh --prefix /usr --destdir
+Remove the tree with `./scripts/uninstall.sh --prefix /usr --destdir
 /tmp/delve-stage` and confirm the executable and metadata are gone while no user
 data was touched.
 
 ### 6. Runtime smoke test
 
-Launch the release binary with isolated XDG directories so the test does not
-touch your real configuration:
+Launch the release binary with isolated XDG directories:
 
 ```sh
 rm -rf /tmp/delve-release-test
@@ -320,74 +408,60 @@ XDG_CACHE_HOME=/tmp/delve-release-test/cache \
 ./target/release/delve /tmp
 ```
 
-Check, at minimum:
+Check, at minimum: the window opens with the Delve icon; toolbar and sidebar
+icons render without a host icon theme; Icon, Detail, Recursive, Treemap, and
+Graph views switch without losing selection; a tab opens/closes and history
+works; Search, Settings, and Quick Spotlight open; a harmless copy and rename
+can be undone; closing writes settings under the isolated config directory. Do
+not test destructive operations on real data.
 
-- The window opens and the Delve icon is visible in the title bar or task
-  switcher where the desktop shows one.
-- Icons render in the toolbar and sidebar without an installed Delve theme.
-- Icon, Detail, Recursive, Treemap, and Graph views switch without losing the
-  selection.
-- A new tab opens and closes; history back and forward work.
-- Search, Settings, and Quick Spotlight open.
-- A harmless copy and rename can be undone.
-- The run panel opens; a command set with a harmless command (`printf`) runs if
-  the test configuration includes one.
-- Closing the window exits cleanly and writes settings under the isolated
-  config directory.
-
-Do not test destructive operations on real data. Use a scratch directory.
-
-### 7. Package and checksum
+### 7. Build every artifact and verify checksums
 
 ```sh
 ./scripts/release.sh
-cd dist
-sha256sum -c SHA256SUMS
+cd dist && sha256sum -c SHA256SUMS
 ```
 
-Extract the tarball into a fresh directory and repeat the staged install and a
-short launch test from the extracted copy. This catches a release that works
-only from the source tree.
+Then:
+
+```sh
+dpkg-deb --info delve_1.0.2_amd64.deb
+dpkg-deb -c delve_1.0.2_amd64.deb | head
+dpkg-deb --ctrl-tarfile delve_1.0.2_amd64.deb | tar -xO ./md5sums | head
+```
+
+Confirm that `Depends:` includes `libgtk-4-1 (>= 4.10)`, that `md5sums` is not
+empty, and that `postinst`/`postrm` are executable. Extract the tarball into a
+fresh directory and repeat the staged install and a short launch test from the
+extracted copy.
+
+For a Flatpak build, install the bundle and launch it, then confirm the app
+renders and that the sandbox limitations listed in
+[Install on Linux](install-linux.md#flatpak) behave as documented.
 
 ### 8. Archive the evidence
 
 Record in the release notes:
 
 - version, date, architecture, and distribution used
-- exact build and validation commands
-- any accepted warnings or skipped checks
-- checksum of the tarball
+- exact build and validation commands, and the GTK/glibc versions
+- any accepted warnings or skipped checks (for example a skipped Flatpak build)
+- checksum of every artifact
 - known limitations from the README and changelog
-
-## Publishing
-
-Publishing is an external, irreversible action. Do not push tags, upload
-artifacts, or announce a release until the owner has reviewed the checklist.
-
-A typical release consists of:
-
-1. Commit the version, changelog, metadata, and any documentation changes.
-2. Tag the commit `v1.0.1` (annotated tag).
-3. Build and validate from that exact commit.
-4. Upload the tarball and `SHA256SUMS` to the project's release page.
-5. Publish the changelog text with the release.
-6. Keep the previous release available for rollback.
-
-Do not rebuild an artifact after publishing under the same version. If a fix is
-needed, publish a new patch version.
 
 ## Rollback
 
 If a release is broken:
 
-1. Mark the release as withdrawn or clearly note the issue on the release page.
-2. Point users to the last known-good version.
-3. Do not silently replace the tarball under the same version and checksum.
+1. Mark the GitHub release as withdrawn or clearly note the issue.
+2. Point users to the last known-good version. Flatpak users can roll back with
+   `flatpak update --commit=<previous>` if the old commit is still available.
+3. Do not silently replace an artifact under the same version and checksum.
 4. Publish a patch release with the fix and a changelog entry describing the
    regression.
 
-Local rollback is simply reinstalling the previous tarball; user configuration
-is preserved. If a settings schema change is at fault, keep the
+Local rollback is reinstalling the previous package; user configuration is
+preserved. If a settings schema change is at fault, keep the
 `settings.json.invalid` backup created by the loader and report it with the
 support bundle.
 
@@ -397,9 +471,15 @@ support bundle.
 - All icons, metadata, and desktop files are checked in.
 - `build.rs` invokes only `glib-compile-resources`.
 - Runtime never fetches network assets.
-- LocalSend is optional and never blocks startup.
-- The release binary embeds its icon theme, so package correctness does not
-  depend on the host's icon packages.
+- The release binary embeds its icon theme.
+- Flatpak Cargo dependencies are vendored in
+  `packaging/flatpak/cargo-sources.json`, so the Flatpak build does not reach
+  crates.io.
+- The `.deb` is assembled with `SOURCE_DATE_EPOCH` set from the last commit, so
+  two builds from the same commit and toolchain produce the same archive.
 
 Build timestamps and toolchain versions can still differ between machines.
-Record the Rust and GTK versions used for an official build.
+Record the Rust, GTK, and runtime versions used for an official build. Official
+Linux artifacts are produced in CI on Ubuntu 24.04; that defines the glibc 2.39
+baseline stated in
+[Supported Linux distributions](supported-distributions.md).

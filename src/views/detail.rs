@@ -175,8 +175,10 @@ impl DetailView {
             let view = column_view.clone();
             gesture.connect_pressed(move |_, _, x, y| {
                 if let Some(app) = strong.upgrade() {
-                    let widget = view.pick(x, y, gtk::PickFlags::DEFAULT);
-                    let anchor: gtk::Widget = widget.unwrap_or_else(|| view.clone().upcast());
+                    // The click coordinates are relative to the view, so the
+                    // popover must be parented to it too; anchoring to the
+                    // picked row shifted the menu by that row's offset.
+                    let anchor: gtk::Widget = view.clone().upcast();
                     app.show_context_menu(tab_id, &anchor, None, x, y);
                 }
             });

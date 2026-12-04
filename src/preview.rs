@@ -798,6 +798,29 @@ fn register_font_file(path: &Path) {
     }
 }
 
+/// Pango caches the fontconfig family list. After `register_font_file` adds a
+/// font, tell the process font map to re-read fontconfig — otherwise the
+/// family stays unknown and the specimen silently falls back to the default
+/// UI font. Must run on the main thread, before the specimen is rendered.
+pub fn refresh_font_map(widget: &gtk4::Widget) {
+    use gtk4::prelude::*;
+    let Some(font_map) = widget.pango_context().font_map() else {
+        return;
+    };
+    // Only Pango's fontconfig backend (the one GTK uses on Linux) has this
+    // hook; calling it on another backend would be undefined behaviour.
+    if !font_map.type_().name().contains("Fc") {
+        return;
+    }
+    #[link(name = "pangoft2-1.0")]
+    extern "C" {
+        fn pango_fc_font_map_config_changed(font_map: *mut std::ffi::c_void);
+    }
+    unsafe {
+        pango_fc_font_map_config_changed(font_map.as_ptr() as *mut std::ffi::c_void);
+    }
+}
+
 fn scan_font(path: &Path) -> Option<FontInfo> {
     let tool = crate::thumbnails::which("fc-scan")?;
     let out = Command::new(tool)
