@@ -30,8 +30,8 @@ The main window has four regions:
   sort and filter controls, and independent tabs.
 - **File area** — the active view. Selection, sort order, filter, tags, and file
   operations are shared when you switch views.
-- **Inspector** — preview, metadata, tag chips, and folder colour controls for
-  the current selection.
+- **Inspector** — [preview](preview-panel.md), metadata, tag chips, and folder
+  colour controls for the current selection.
 
 The sidebar and inspector collapse into overlay drawers in narrow windows. Use
 `F9` and `F10`, or the toolbar buttons, to toggle them.
@@ -474,7 +474,9 @@ does not remove your settings, tags, themes, or caches.
 ## Known limitations in 1.0.2
 
 - LocalSend receiving and TLS certificate pinning are not implemented.
-- Video and PDF previews show file-type icons rather than decoded frames.
+- Video and audio previews need `ffmpeg`/`ffprobe`, and PDF previews need
+  poppler or `mutool`; without them the file keeps its normal icon. See
+  [Preview panel](preview-panel.md).
 - Archive support is limited to ZIP, TAR, and TAR.GZ.
 - Graph and Treemap use bounded scans; extremely large trees may not show every
   node.

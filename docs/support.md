@@ -228,4 +228,6 @@ not own.
   export.
 - Compatibility with every terminal emulator, desktop shell, or icon theme.
 - Transfers with peers that require disabled TLS verification.
-- Decoding of video or PDF previews, which are not implemented in 1.0.2.
+- Preview decoding when `ffmpeg`/`ffprobe` (video, audio), poppler or `mutool`
+  (PDF), or `fc-scan` (fonts) is missing. Delve then shows the file icon
+  instead; install the tool if you need that preview.

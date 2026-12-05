@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/delve.svg" width="128" height="128" alt="Delve logo">
+  <img src="assets/delve.svg" width="120" height="120" alt="Delve logo">
 </p>
 
 <h1 align="center">Delve</h1>
@@ -8,256 +8,107 @@
   A fast, adaptable GTK4 file manager for Linux, written in Rust.
 </p>
 
-Delve is a daily-driver file browser: five ways to look at a folder,
-independent tabs, real file operations, archives, tags, previews, reusable
-folder commands, and a theme system you can edit while the application is
-running.
+<p align="center">
+  <a href="docs/install-linux.md">Install</a> ·
+  <a href="docs/user-guide.md">User guide</a> ·
+  <a href="docs/supported-distributions.md">Distributions</a> ·
+  <a href="docs/README.md">All docs</a>
+</p>
 
-It is distribution-neutral. Delve does not depend on GNOME, KDE, Hyprland, DMS,
-a particular icon pack, terminal, or desktop shell CSS. It needs GTK 4.10 or
-newer and a normal XDG desktop.
+<p align="center">
+  <img src="images/home%20page.png" alt="Delve home screen with places, quick access, and pinned folders" width="100%">
+</p>
 
-**Current release: 1.0.2.** The interface icons are bundled inside the binary,
-so Delve works offline and on minimal systems without an icon package.
+Delve is a daily-driver file browser for any XDG desktop. Five synchronised
+views, independent tabs, real file operations, archives, tags, a preview panel,
+reusable command sets, and a theme system you can edit while the app is running.
+It does not depend on GNOME, KDE, a particular icon pack, terminal, or desktop
+shell — only GTK 4.10+ and a Wayland or X11 session.
+
+**Current release: 1.0.2.** The interface icons and theme are embedded in the
+binary, so Delve works offline and on minimal systems with no icon package.
+
+## Screenshots
+
+| | |
+|:--:|:--:|
+| <img src="images/icon%20theme.png" alt="Icon view with thumbnails"><br>**Icon view** | <img src="images/recursive%20theme.png" alt="Recursive tree view"><br>**Recursive view** |
+| <img src="images/treemap%20view.png" alt="Treemap of folder sizes"><br>**Treemap view** | <img src="images/graph%20view.png" alt="Radial folder graph"><br>**Graph view** |
+
+<p align="center">
+  <img src="images/quick%20spotlight.png" alt="Quick spotlight search palette" width="100%">
+</p>
+<p align="center"><sub>Quick spotlight: search places, tags, files, folders, and commands from the keyboard.</sub></p>
+
+## Features
+
+- **Five synchronised views** — Icon, Detail, Recursive, Treemap, and Graph
+  share selection, sort, filter, and tags. Switching never changes what is
+  selected. Scans run on worker threads and can be cancelled.
+- **Tabs and navigation** — independent history, view, and scroll position per
+  tab; Places, Tags, Recent, Trash, network, and system mounts in the sidebar.
+- **Real file operations** — copy/cut/paste with conflict handling, validated
+  rename, duplicate, Trash and restore, drag and drop, and an Organise planner
+  that previews its move plan before applying it.
+- **Preview panel** — images (including animated GIF/APNG/WebP), video clips,
+  audio waveforms, font specimens, PDFs, and text, all generated off the UI
+  thread. See [Preview panel](docs/preview-panel.md).
+- **Archives** — create and extract ZIP, TAR, and TAR.GZ, refusing paths that
+  escape the destination.
+- **Tags and colours** — keyed to stable file identity where the filesystem
+  provides it, with a path fallback.
+- **Commands and workflow automation** — an argv-only command library plus a
+  visual Workflow Studio for dependency graphs, parallel branches, and live
+  status. See [Automation](docs/automation.md).
+- **Themes** — Delve Dark, Light, and Ember built in; custom themes are JSON
+  plus optional CSS, validated and reloaded live. See
+  [Theme format](docs/theme-format.md).
+- **Optional LocalSend transfers**, and **no telemetry, analytics, or runtime
+  downloads.**
 
 ## Install
 
-Download the Linux tarball and `SHA256SUMS` from the release page, verify the
-checksum, then install:
+Delve ships as a `.deb`, a Flatpak bundle, and a portable tarball. RPM and Arch
+packages are built from the tarball. Pick the artifact for your distribution in
+the support matrix, then follow the commands in the install guide.
 
-```sh
-sha256sum -c SHA256SUMS
-tar -xzf delve-1.0.2-linux-x86_64.tar.gz
-cd delve-1.0.2-linux-x86_64
+| You are on | Use |
+| --- | --- |
+| Debian 13, Ubuntu 24.04+, Mint 22+, Pop!_OS, Kali | `.deb` |
+| Fedora 40+, RHEL 10+, CentOS Stream 10, openSUSE Leap 16 / Tumbleweed | `.rpm` |
+| Arch, Manjaro, EndeavourOS | `.pkg.tar.zst` or the AUR |
+| Debian 12, Ubuntu 22.04, RHEL 9, NixOS, anything unlisted | Flatpak |
+| A distro with GTK 4.10+ and glibc 2.39+ and no package format | Tarball |
+| No package or Flatpak available | Source build |
 
-sudo ./install.sh          # system-wide, /usr/local
-./install.sh --user        # per-user, ~/.local
-```
-
-The installer adds the binary, desktop entry, AppStream metadata, every
-application icon size, the bundled icon theme, and documentation. It updates
-desktop and icon caches when the tools are present. See
-[Install on Linux](docs/install-linux.md) for prefixes, staged installs,
-uninstalling, and troubleshooting.
-
-### Native packages
-
-Every GitHub release attaches Debian/Ubuntu packages for x86_64 and aarch64.
-They pull in GTK 4.10+ and include the complete bundled icon theme, so no
-separate icon package is needed:
-
-```sh
-sudo apt install ./delve_1.0.2_amd64.deb            # Debian / Ubuntu
-```
-
-RPM (Fedora/RHEL) and Arch packages are assembled from the release tarball by
-`scripts/package-native.sh`; they are not attached to GitHub releases. See
-[Install on Linux](docs/install-linux.md) for details.
-
-### Flatpak
-
-Every release also ships a Flatpak bundle that carries its own GTK, so it works
-on any distribution with Flatpak installed, including older releases:
-
-```sh
-flatpak install --user ./delve_1.0.2_x86_64.flatpak
-flatpak run io.github.delve.FileManager
-```
-
-See [Supported Linux distributions](docs/supported-distributions.md) for the
-full support matrix, GTK and glibc baselines, and which artifact to use on your
-distribution. [Install on Linux](docs/install-linux.md) has the details.
-
-### Build from source
-
-Debian / Ubuntu packages:
-
-```sh
-sudo apt install build-essential pkg-config libgtk-4-dev libglib2.0-dev-bin
-```
-
-Then:
-
-```sh
-cargo build --release --locked
-sudo ./scripts/install.sh
-```
-
-Rust 1.80 or newer is required. `glib-compile-resources` from
-`libglib2.0-dev-bin` embeds the icon theme during the build. Release builds do
-not download assets and need no network access.
-
-Run without installing:
-
-```sh
-./target/release/delve ~/Downloads
-```
+Download commands, checksum verification, per-user and system-wide installs, and
+removal are in **[Install on Linux](docs/install-linux.md)**. The
+**[distribution matrix](docs/supported-distributions.md)** says which artifact
+your system needs; building yourself starts at
+[Build from source](docs/install-linux.md#install-from-source).
 
 ## Documentation
 
-| Guide | Contents |
+| Guide | What it covers |
 | --- | --- |
-| [Documentation index](docs/README.md) | The full documentation map and requirements. |
-| [User guide](docs/user-guide.md) | Views, tabs, operations, tags, archives, settings, storage, and every default shortcut. |
-| [Install on Linux](docs/install-linux.md) | Tarball, native packages, Flatpak, source, per-user and system installs, verification, and removal. |
-| [Supported Linux distributions](docs/supported-distributions.md) | Support tiers, GTK/glibc requirements, and the distribution matrix. |
-| [Build and release](docs/build-and-release.md) | Toolchain, release builds, `.deb` and Flatpak packaging, GitHub publishing, and the release checklist. |
-| [Support](docs/support.md) | Diagnostics, logs, recovery, common problems, and report templates. |
-| [Folder commands](docs/folder-commands.md) | Legacy command sets: scopes, argv rules, execution modes, quick slots, and safety. |
-| [Commands & workflow automation](docs/automation.md) | Command library and visual Workflow Studio: scopes, DAG execution, live status, storage, safety, and testing. |
-| [Theme format](docs/theme-format.md) | Tokens, metrics, typography, extra CSS, validation, and live reload. |
-| [Bundled icons](assets/icons/README.md) | Icon provenance, licensing, counts, and refresh instructions. |
+| [Documentation index](docs/README.md) | The full documentation map. |
+| [User guide](docs/user-guide.md) | Every view, operation, setting, and shortcut. |
+| [Install on Linux](docs/install-linux.md) | Tarball, packages, Flatpak, source, removal. |
+| [Supported distributions](docs/supported-distributions.md) | Tiers, requirements, matrix. |
+| [Preview panel](docs/preview-panel.md) | What is previewed and how it is cached. |
+| [Commands & automation](docs/automation.md) | Command library and Workflow Studio. |
+| [Theme format](docs/theme-format.md) | Tokens, CSS, validation, live reload. |
+| [Build and release](docs/build-and-release.md) | Packaging, publishing, checklist. |
+| [Support](docs/support.md) | Diagnostics, logs, recovery, report templates. |
 
-## What it does
+## Requirements
 
-### Five synchronised views
-
-Icon, Detail, Recursive, Treemap, and Graph views share the same selection, sort
-order, filter, tags, and file operations. Switching views never changes what is
-selected.
-
-- **Icon** — flow grid with thumbnails, configurable icon size, rubber-band
-  selection, and drag and drop.
-- **Detail** — sortable columns for name, type, size, modified time,
-  permissions, owner, and tags, with per-column visibility.
-- **Recursive** — flattened tree of the current folder with depth control and
-  expand/collapse.
-- **Treemap** — squarified size map with zoom into subfolders and file/folder/
-  media filters.
-- **Graph** — radial folder overview with pan, zoom, and search.
-
-Folder scans run on worker threads and can be cancelled. Treemap and Graph use
-bounded scans so a pathological tree cannot freeze the UI.
-
-### Tabs and navigation
-
-Independent history, view, sort/filter, selection, and scroll position per tab.
-Create, duplicate, close, close others, close to the right, and reopen closed
-tabs. Drag to reorder; middle-click to close. Sidebar sections cover Places,
-Tags, Library (Recent and Trash), Network mounts, and System mounts. The sidebar
-and inspector collapse into drawers on narrow windows.
-
-### File operations
-
-- Copy, cut, and paste with conflict handling: ask, replace, skip, or keep both.
-- Rename in a popover with validation and conflict checks; duplicate; create
-  folder; multi-selection operations.
-- Move to Trash, restore from Trash, and confirmed permanent deletion.
-- Drag and drop between folders, panes, and tabs.
-- **Organise** builds a file move plan from extension, category, modified month,
-  size range, or first letter, with a preview before applying.
-- Properties with permissions, ownership, timestamps, link status, and
-  off-thread recursive folder size calculation.
-
-### Archives
-
-Create ZIP, TAR, and TAR.GZ archives; extract them from the toolbar or context
-menu. Extraction refuses absolute paths and entries that would escape the
-destination. Existing files follow the conflict policy.
-
-### Tags, colours, and previews
-
-Tags are keyed to stable file identity where the filesystem provides it, with a
-path fallback. Folder colours render in the sidebar and file views. Image
-thumbnails and text previews are generated in the background; the inspector
-shows metadata, tags, and colour controls.
-
-### Commands and terminal
-
-Folder command sets support scoped availability, multiple steps, sequential,
-parallel, or mixed-group execution, environment variables, argument
-placeholders, `Shift+S` quick slots, a multi-set picker, streamed background
-output, a detached run window, and a separate-terminal mode. Every command is an
-argv list, never an implicitly interpreted shell string. See
-[Folder commands](docs/folder-commands.md).
-
-The newer **Commands & workflow automation** system adds a scoped command
-library and a visual Workflow Studio for dependency graphs with parallel
-branches, conditions, timeouts, cancellation and live per-node status. It is
-documented in [Commands & workflow automation](docs/automation.md); existing
-folder command sets keep working and are imported once into the new library.
-
-Terminal detection scans `PATH`; nothing is hard-coded to a desktop. Configure
-an explicit template in **Settings → Terminal** if needed.
-
-### Themes and icons
-
-Delve owns its token-based design system and does not import desktop shell CSS.
-It includes Delve Dark, Delve Light, and Delve Ember. Custom themes are plain
-JSON plus optional CSS, validated before use and reloaded live. Density, UI and
-monospace fonts, accent colour, background opacity, and translucent panels are
-configurable.
-
-The complete **Delve** icon theme is embedded in the executable. Host icon
-packages are optional. Custom file-type and folder icons can be assigned in
-Settings.
-
-### Optional LocalSend transfers
-
-Delve can discover and send files to LocalSend devices. Discovery runs only when
-the transfer panel is open, and missing LocalSend support never blocks startup
-or any other feature. Receiving is not implemented in 1.0.0.
-
-### Privacy and storage
-
-Delve has no telemetry, analytics, crash uploader, or built-in update checker.
-It does not download themes or assets at runtime. Settings, tags, themes, and
-caches follow XDG:
-
-| Purpose | Default path |
-| --- | --- |
-| Settings | `~/.config/delve/settings.json` |
-| Tags and folder colours | `~/.local/share/delve/metadata.json` |
-| Custom icon assets | `~/.local/share/delve/icons/` |
-| Themes | `~/.config/delve/themes/` |
-| Thumbnail cache | `~/.cache/delve/thumbnails/` |
-| Log | `~/.local/share/delve/delve.log` |
-
-Uninstalling preserves these directories. Settings are schema-versioned and
-written atomically; invalid files are backed up and defaults are used instead of
-failing to start.
-
-## Design notes
-
-- GTK4 only, no libadwaita requirement, no shell extensions.
-- No Git or GitHub integration.
-- No hard-coded home directory, username, terminal, font, icon theme, or screen
-  resolution.
-- Destructive actions are explicit; Trash is the default.
-- Long work runs on threads and reports progress in a cancellable operation
-  window.
-- High-DPI friendly, responsive layout, and keyboard-first operation with
-  editable shortcuts.
-
-## Known limitations
-
-- LocalSend supports discovery and sending only. Receiving and TLS certificate
-  pinning for self-signed peers are not implemented.
-- Video and PDF previews are shown as file-type icons rather than decoded
-  frames.
-- Archive support is limited to ZIP, TAR, and TAR.GZ.
-- Graph and Treemap use bounded scans; extremely large trees may not show every
-  node.
-- Organise performs real moves, not virtual grouping.
-- Rename uses a popover rather than an inline editable cell.
-
-## Testing and support
-
-There is no automated test suite yet. Releases are verified with release builds,
-desktop and AppStream metadata validation, staged installs, and manual runtime
-checks. The exact checklist is in
-[Build and release](docs/build-and-release.md#release-checklist).
-
-For help, read [Support](docs/support.md). It covers diagnostics, log collection,
-clean-configuration testing, recovery from a bad settings file, and the
-information to include in a report.
+Linux with glibc 2.39+, GTK 4.10+, and a Wayland or X11 desktop session.
+Distributions with older GTK (Debian 12, Ubuntu 22.04, RHEL 9) or no FHS layout
+(NixOS) should use the Flatpak bundle, which carries its own GTK.
 
 ## License
 
-Delve's source code and original artwork are licensed under the MIT License.
-See [LICENSE](LICENSE).
-
-The bundled icon theme is derived from Adwaita and is distributed under its own
-terms. See [assets/icons/COPYING.ADWAITA](assets/icons/COPYING.ADWAITA) and
-[assets/icons/README.md](assets/icons/README.md). Those terms apply only to the
-theme artwork, not to Delve's source.
+MIT for the source code and original artwork — see [LICENSE](LICENSE). The
+bundled icon theme is derived from Adwaita under its own terms; see
+[assets/icons/README.md](assets/icons/README.md).

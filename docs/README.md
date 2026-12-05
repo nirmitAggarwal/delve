@@ -3,20 +3,34 @@
 Delve is a GTK4 file manager for Linux written in Rust. This directory contains
 the complete documentation set for version 1.0.2.
 
+## Using Delve
+
 | Guide | What it covers |
 | --- | --- |
 | [User guide](user-guide.md) | Every view, operation, setting, and default keyboard shortcut. |
+| [Preview panel](preview-panel.md) | Which file kinds get a preview, how each backend works, and how previews are cached. |
+| [Theme format](theme-format.md) | Theme tokens, metrics, typography, extra CSS, validation, and live reload. |
+| [Commands & workflow automation](automation.md) | The command library and Workflow Studio: scopes, DAG execution, live status, storage, safety, and the full test checklist. |
+| [Folder commands](folder-commands.md) | Legacy command sets: scopes, argv rules, placeholders, execution modes, quick slots, and safety. |
+
+## Installing and getting help
+
+| Guide | What it covers |
+| --- | --- |
 | [Install on Linux](install-linux.md) | Prebuilt tarballs, native packages, Flatpak, per-user and system installs, source builds, and uninstalling. |
 | [Supported Linux distributions](supported-distributions.md) | Support tiers, GTK and glibc requirements, and the full distribution matrix. |
-| [Build and release](build-and-release.md) | Developer setup, release builds, `.deb` and Flatpak packaging, GitHub publishing, and the release checklist. |
 | [Support](support.md) | Diagnostics, log files, recovery, common problems, and what information to include in a report. |
-| [Folder commands](folder-commands.md) | Legacy command sets: scopes, argv rules, placeholders, execution modes, quick slots, and safety. |
-| [Commands & workflow automation](automation.md) | The command library and Workflow Studio: scopes, DAG execution, live status, storage, safety, and the full test checklist. |
-| [Theme format](theme-format.md) | Theme tokens, metrics, typography, extra CSS, validation, and live reload. |
+
+## Building and releasing
+
+| Guide | What it covers |
+| --- | --- |
+| [Build and release](build-and-release.md) | Developer setup, release builds, `.deb` and Flatpak packaging, GitHub publishing, and the release checklist. |
 
 Project-level files:
 
 - [README](../README.md) — overview and quick start.
+- [Screenshots](../images) — application screenshots used by the README.
 - [CHANGELOG](../CHANGELOG.md) — release history.
 - [LICENSE](../LICENSE) — MIT license for Delve source and original artwork.
 - [Bundled icon notes](../assets/icons/README.md) — icon provenance, licensing,

@@ -151,8 +151,9 @@ Support does **not** cover:
 - Distributions where GTK 4.10+ is only available from third-party
   repositories, unless that is the distribution's own documented setup.
 - Architectures other than `x86_64` and `aarch64` beyond a source build.
-- Preview codecs. Video and PDF previews are intentionally not decoded; this is
-  a documented limitation, not a distribution problem.
+- Preview codecs. Video and audio previews need `ffmpeg`/`ffprobe`, and PDF
+  previews need poppler (`pdftoppm`) or `mutool`; without them the file keeps
+  its normal icon. A missing optional decoder is not a distribution problem.
 
 ## Choosing an install method
 
