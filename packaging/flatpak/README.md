@@ -52,9 +52,9 @@ it; a stale file fails the offline Cargo build, which is the intended signal.
 
 ## Manifest notes
 
-- `runtime-version` tracks the latest `org.gnome.Platform` branch on Flathub.
-  Update it, `sdk-extensions`, and the runtime on a deliberate cadence; the Rust
-  SDK extension branch must match.
+- `runtime-version` is pinned to `org.gnome.Platform` 50. Move it to a newer
+  branch only after its SDK pulls successfully from Flathub in CI; the Rust SDK
+  extension branch must match.
 - `build-options.env.CARGO_HOME` must be `/run/build/delve/cargo`, matching the
   module name, and `CARGO_NET_OFFLINE` must stay `true`. Without both, Cargo
   ignores the vendored sources and tries the network, which Flathub forbids.
