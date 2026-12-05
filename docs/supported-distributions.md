@@ -27,8 +27,9 @@ needs a normal XDG desktop session and a display server that GTK4 supports
 
 The official `.deb`, tarball, and Flatpak bundle are built in CI on **Ubuntu
 24.04 LTS**, which provides glibc 2.39 and GTK 4.14. The `.rpm` and
-`.pkg.tar.zst` are built from the release tarball by `scripts/release.sh` on a
-host with `rpmbuild` or `makepkg`. A build produced locally inherits the glibc
+`.pkg.tar.zst` are not attached to GitHub releases; build them from the release
+tarball with `scripts/package-native.sh` on a host with `rpmbuild` or
+`makepkg`. A build produced locally inherits the glibc
 and GTK of the machine that built it; see
 [Reproducibility](build-and-release.md#reproducibility-and-offline-builds).
 
@@ -79,7 +80,12 @@ runtime.
 
 > Debian 12 and Ubuntu 22.04 are close to the requirement but ship GTK older
 > than 4.10. On those systems the native binary will fail at startup with a GTK
-> symbol or version error. Use the Flatpak bundle instead; it carries GTK 4.18.
+> symbol or version error. Use the Flatpak bundle instead; it carries its own
+> newer GTK from `org.gnome.Platform`.
+
+GitHub releases attach the `.deb`, tarball, Flatpak bundle, and checksums. Where
+these tables list `.rpm` or `.pkg.tar.zst`, build that package from the release
+tarball with `scripts/package-native.sh`, or use the Flatpak bundle.
 
 ### Fedora and RHEL family
 

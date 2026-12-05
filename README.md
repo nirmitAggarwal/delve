@@ -42,14 +42,17 @@ uninstalling, and troubleshooting.
 
 ### Native packages
 
-Release 1.0.2 also ships native packages that pull in GTK 4.10+ and include the
-complete bundled icon theme, so no separate icon package is needed:
+Every GitHub release attaches Debian/Ubuntu packages for x86_64 and aarch64.
+They pull in GTK 4.10+ and include the complete bundled icon theme, so no
+separate icon package is needed:
 
 ```sh
 sudo apt install ./delve_1.0.2_amd64.deb            # Debian / Ubuntu
-sudo dnf install ./delve-1.0.2-1.x86_64.rpm          # Fedora / RHEL
-sudo pacman -U ./delve-1.0.2-1-x86_64.pkg.tar.zst    # Arch Linux
 ```
+
+RPM (Fedora/RHEL) and Arch packages are assembled from the release tarball by
+`scripts/package-native.sh`; they are not attached to GitHub releases. See
+[Install on Linux](docs/install-linux.md) for details.
 
 ### Flatpak
 

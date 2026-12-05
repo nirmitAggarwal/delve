@@ -208,21 +208,27 @@ cargo run -- ~/Downloads
 
 ## Native packages
 
-Release 1.0.2 ships native packages in addition to the tarball. They declare
-their runtime dependencies, so the package manager installs GTK 4.10+ for you,
-and they include the complete bundled Delve icon theme, so no separate icon
-package is required.
+Every GitHub release attaches Debian/Ubuntu packages for x86_64 and aarch64.
+They declare their runtime dependencies, so the package manager installs GTK
+4.10+ for you, and they include the complete bundled Delve icon theme, so no
+separate icon package is required.
 
 | Distribution | Package file |
 | --- | --- |
-| Debian / Ubuntu | `delve_1.0.2_amd64.deb` |
-| Fedora / RHEL | `delve-1.0.2-1.x86_64.rpm` |
-| Arch Linux | `delve-1.0.2-1-x86_64.pkg.tar.zst` |
+| Debian / Ubuntu (x86_64) | `delve_1.0.2_amd64.deb` |
+| Debian / Ubuntu (aarch64) | `delve_1.0.2_arm64.deb` |
 
 ```sh
-sudo dpkg -i delve_1.0.2_amd64.deb
-sudo dnf install ./delve-1.0.2-1.x86_64.rpm
-sudo pacman -U ./delve-1.0.2-1-x86_64.pkg.tar.zst
+sudo apt install ./delve_1.0.2_amd64.deb
+```
+
+RPM (Fedora/RHEL) and Arch packages are not attached to GitHub releases. Build
+them from the release tarball on a host with `rpmbuild` or `makepkg`:
+
+```sh
+./scripts/package-native.sh
+sudo dnf install ./dist/delve-1.0.2-1.x86_64.rpm
+sudo pacman -U ./dist/delve-1.0.2-1-x86_64.pkg.tar.zst
 ```
 
 The package's post-install script refreshes the desktop database and icon

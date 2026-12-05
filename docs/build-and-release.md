@@ -189,6 +189,11 @@ A release produces these files in `dist/`:
 | `delve_<version>_<arch>.flatpak` | `scripts/build-flatpak.sh` | Any Flatpak host, independent of system GTK/glibc. |
 | `SHA256SUMS` | `scripts/write-checksums.sh` | Every artifact above. |
 
+GitHub releases attach the tarball, both `.deb` architectures, both Flatpak
+bundles, and `SHA256SUMS`. RPM and Arch packages are built locally by
+`release.sh` or `package-native.sh` and are uploaded only when using
+`release.sh --publish` on a host with `rpmbuild` or `makepkg`.
+
 One command builds all of them:
 
 ```sh
