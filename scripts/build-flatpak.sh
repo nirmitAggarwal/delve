@@ -111,6 +111,7 @@ echo "==> Building Flatpak (runtime org.gnome.Platform $RUNTIME_VERSION)"
 mkdir -p "$WORK"
 flatpak-builder \
   --user \
+  --disable-rofiles-fuse \
   --force-clean \
   --state-dir="$WORK/.flatpak-builder" \
   --repo="$REPO" \
