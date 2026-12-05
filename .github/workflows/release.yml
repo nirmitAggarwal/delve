@@ -88,7 +88,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            flatpak flatpak-builder python3 appstream appstream-compose
+            flatpak flatpak-builder python3 appstream appstream-compose \
+            librsvg2-common
 
       - name: Cache Flatpak build state
         uses: actions/cache@v4
@@ -101,26 +102,6 @@ jobs:
       - name: Build Flatpak bundle
         run: ./scripts/build-flatpak.sh
 
-      - name: Diagnose AppStream metadata
-        if: failure()
-        run: |
-          compose() {
-            appstreamcli compose --prefix=/ --result-root=/tmp/asout \
-              --data-dir=/tmp/asout/share/app-info/xmls \
-              --icons-dir=/tmp/asout/share/app-info/icons \
-              --hints-dir=/tmp/ashints --origin=io.github.delve.FileManager \
-              --components=io.github.delve.FileManager --print-report=full \
-              dist/flatpak/build/files
-          }
-          rm -rf /tmp/asout /tmp/ashints
-          compose || true
-          echo '--- hints ---'
-          cat /tmp/ashints/*.hints.yaml 2>/dev/null | tail -80 || true
-          echo '--- retry without scalable SVG ---'
-          rm -rf /tmp/asout /tmp/ashints
-          rm -f dist/flatpak/build/files/share/icons/hicolor/scalable/apps/io.github.delve.FileManager.svg
-          compose || true
-          cat /tmp/ashints/*.hints.yaml 2>/dev/null | tail -80 || true
 
       - name: Upload Flatpak artifact
         uses: actions/upload-artifact@v4
