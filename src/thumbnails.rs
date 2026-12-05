@@ -46,6 +46,11 @@ pub fn bucket_for(pixels: u32) -> u32 {
         .unwrap_or(*BUCKETS.last().unwrap())
 }
 
+/// Bumped when the renderers change shape, so cached successes and failure
+/// markers written by an older build are not reused. Without this, a fixed
+/// renderer would stay hidden behind a six-hour-old `.fail` marker.
+const RENDER_VERSION: &str = "2";
+
 fn cache_key(entry: &Entry, bucket: u32) -> String {
     let mtime = entry
         .modified
@@ -57,6 +62,7 @@ fn cache_key(entry: &Entry, bucket: u32) -> String {
         &entry.size.to_string(),
         &mtime.to_string(),
         &bucket.to_string(),
+        RENDER_VERSION,
     ])
 }
 
@@ -423,7 +429,11 @@ fn render_pdf(input: &Path, bucket: u32, key: &str) -> Option<PathBuf> {
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
-        let page = prefix.with_extension("png");
+        // pdftoppm appends its own extension, so `prefix.page` becomes
+        // `prefix.page.png`; `with_extension` would replace `.page` instead.
+        let mut page = prefix.clone().into_os_string();
+        page.push(".png");
+        let page = PathBuf::from(page);
         if ok && page.is_file() {
             std::fs::rename(&page, &out).ok()?;
             return Some(out);
@@ -814,6 +824,25 @@ mod tests {
         let large = thumbnail_for(&entry, 300).expect("large thumbnail");
         assert_ne!(large, thumb);
         assert_eq!(large.extension().unwrap(), "jpg");
+
+        // PDFs render through pdftoppm, which appends its own `.png` suffix to
+        // the output prefix; a regression here made every PDF preview fail.
+        if which("pdftoppm").is_some() {
+            let pdf = root.join("document.pdf");
+            // A minimal one-page PDF with a red rectangle.
+            let body = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Contents 4 0 R>>endobj\n\
+4 0 obj<</Length 44>>stream\n\
+1 0 0 RG 10 w 10 10 180 280 re S\n\
+endstream\nendobj\n\
+trailer<</Root 1 0 R>>\n%%EOF\n";
+            std::fs::write(&pdf, body).unwrap();
+            let thumb = thumbnail_for(&entry_for(&pdf), 200).expect("pdf thumbnail");
+            assert_eq!(thumb.extension().unwrap(), "png");
+            let (w, h) = image::image_dimensions(&thumb).unwrap();
+            assert!(w > 0 && h > 0, "empty pdf thumbnail {w}x{h}");
+        }
 
         // Transparency survives as PNG.
         let alpha = root.join("logo.png");
